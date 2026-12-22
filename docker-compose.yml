@@ -23,6 +23,35 @@ x-db-passwords: &db-passwords
   PAYMENTS_DB_PASSWORD: ${PAYMENTS_DB_PASSWORD:?set PAYMENTS_DB_PASSWORD in .env}
   NOTIFIER_DB_PASSWORD: ${NOTIFIER_DB_PASSWORD:?set NOTIFIER_DB_PASSWORD in .env}
 
+x-python-service: &python-service
+  <<: *defaults
+  build:
+    context: .
+    dockerfile: docker/python.Dockerfile
+  depends_on: &python-depends
+    migrate:
+      condition: service_completed_successfully
+    topics-init:
+      condition: service_completed_successfully
+    postgres:
+      condition: service_healthy
+    redpanda:
+      condition: service_healthy
+x-python-env: &python-env
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  METRICS_PORT: ${METRICS_PORT:-9000}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://alloy:4318}
+  OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_traceidratio}
+  OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
+  KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-redpanda:9092}
+x-inventory-env: &inventory-env
+  <<: *python-env
+  DATABASE_URL: postgresql://inventory:${INVENTORY_DB_PASSWORD:?set INVENTORY_DB_PASSWORD in .env}@postgres:5432/inventory
+  RESERVATION_TTL_S: ${RESERVATION_TTL_S:-120}
+  RESERVE_BATCH_MAX_SIZE: ${RESERVE_BATCH_MAX_SIZE:-256}
+  SOLD_OUT_FLAG_TTL_MS: ${SOLD_OUT_FLAG_TTL_MS:-250}
+  RESERVE_CALL_TIMEOUT_MS: ${RESERVE_CALL_TIMEOUT_MS:-2000}
+  QUEUE_BUDGET_MS: ${QUEUE_BUDGET_MS:-150}
 services:
   postgres:
     <<: *defaults
@@ -162,6 +191,53 @@ services:
       postgres:
         condition: service_healthy
 
+  inventory-api:
+    <<: *python-service
+    image: blinkut/inventory:local
+    build:
+      context: .
+      dockerfile: docker/python.Dockerfile
+      args:
+        SERVICE: inventory
+    environment:
+      <<: *inventory-env
+      EVAL_ENABLED: ${EVAL_ENABLED:-false}
+      SECRETS_DIR: /run/secrets
+      ACCESS_TOKEN_TTL_S: ${ACCESS_TOKEN_TTL_S:-86400}
+      JWT_LEEWAY_S: ${JWT_LEEWAY_S:-30}
+      SERVICE_TOKEN_TTL_S: ${SERVICE_TOKEN_TTL_S:-300}
+      SERVICE_TOKEN_REUSE_S: ${SERVICE_TOKEN_REUSE_S:-240}
+      RESERVE_MAX_QTY: ${RESERVE_MAX_QTY:-10}
+      PAYMENT_WINDOW_S: ${PAYMENT_WINDOW_S:-600}
+      RESERVATION_GRACE_S: ${RESERVATION_GRACE_S:-60}
+      DB_POOL_MAX_SIZE: ${INVENTORY_API_DB_POOL_MAX_SIZE:-20}
+    secrets:
+      - jwks.json
+      - identity.pem
+    deploy:
+      replicas: 3
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+  inventory-worker:
+    <<: *python-service
+    image: blinkut/inventory:local
+    command: [inventory-worker]
+    environment:
+      <<: *inventory-env
+      DB_POOL_MAX_SIZE: ${INVENTORY_WORKER_DB_POOL_MAX_SIZE:-10}
+    deploy:
+      replicas: 2
+    stop_grace_period: 30s
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:9000/metrics', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
 volumes:
   postgres-data:
   redis-data:

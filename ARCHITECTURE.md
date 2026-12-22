@@ -130,7 +130,7 @@ Each service is a uv package under `services/<name>/` (`src/` layout, `api` subp
 
 | Service | Processes | Owns | Status |
 |---|---|---|---|
-| Inventory | `inventory-api` x3, `inventory-worker` x2 (relay, sweeper, command consumer, admission ticker) | Stock and reservations (source of truth), reserve, eval hooks, demo login, internal attach, waiting room; produces `inventory.events.v1`, `inventory.catalog.v1`; consumes `inventory.commands.v1` | API, SQL and command handler built; worker, sweeper, waiting room, Fulfilment_Router planned |
+| Inventory | `inventory-api` x3, `inventory-worker` x2 (relay, sweeper, command consumer, admission ticker) | Stock and reservations (source of truth), reserve, eval hooks, demo login, internal attach, waiting room; produces `inventory.events.v1`, `inventory.catalog.v1`; consumes `inventory.commands.v1` | API, SQL, worker (relay, sweeper, command consumer) built; waiting room, Fulfilment_Router planned |
 | Checkout | `checkout-api` x2, `checkout-worker` x2 | Orders, idempotency store, webhook, saga (`decide`), commands and order events | planned |
 | Catalog | `catalog-api` x2, `catalog-projector` | CQRS read model, listing (L1 + Redis + ETag), SSE, replay | planned |
 | Payment_Mock | `payment-mock` | Intents, cancel, refunds, delayed signed webhooks with fault injection | planned |
@@ -147,7 +147,7 @@ Each service is a uv package under `services/<name>/` (`src/` layout, `api` subp
 - **`POST /api/cart/reserve`**: Access_Token auth; 201 `{reservation_id, store_id, product_id, qty, expires_at}`; replay with `Idempotent-Replayed: true`; 422 validation and `IDEMPOTENCY_KEY_REUSED`; 404; 409 `SOLD_OUT` / `PURCHASE_LIMIT`; 429 / 503 with `Retry-After`. Idempotency scope is user + store + product + key. Not wired yet: Admission_Pass, rate limits, `allow_nearest`.
 - **Eval and login**: `POST /api/eval/setup` and `GET /api/eval/stats` (mounted only when `EVAL_ENABLED` is exactly `true`), `POST /api/auth/demo-login` (not rate-limited yet). Oversell_Count is computed from current-epoch reservation rows, not counters. Users are token subjects only (UUIDv7, no user table).
 - **Attach** `POST /internal/reservations/{id}/attach`: Service_Token from `checkout` (audience `inventory`), body `{order_id, user_id}`, returns reservation, price, amount and new expiry (`PAYMENT_WINDOW_S + RESERVATION_GRACE_S`); idempotent for the same order; 404 for another user; 409 `RESERVATION_NOT_ACTIVE`.
-- **Command consumer** (`inventory.worker.commands.InventoryCommandHandler`, task 4.7): subscribes to `inventory.confirm_reservation` and `inventory.release_reservation` (group `inventory-commands`). One transaction: `Inbox.claim` (a duplicate returns at once), then the SQL transition, whose outbox event commits with it. The command's event id becomes the event's causation id; correlation id and `traceparent` carry over. Errors propagate to `ConsumerRunner` (retry, then DLQ). No process runs it yet (worker wiring is task 4.9).
+- **Command consumer** (`inventory.worker.commands.InventoryCommandHandler`, task 4.7): subscribes to `inventory.confirm_reservation` and `inventory.release_reservation` (group `inventory-commands`). One transaction: `Inbox.claim` (a duplicate returns at once), then the SQL transition, whose outbox event commits with it. The command's event id becomes the event's causation id; correlation id and `traceparent` carry over. Errors propagate to `ConsumerRunner` (retry, then DLQ). `inventory-worker` runs it.
 - **API runtime**: lifespan builds `InventoryRuntime` (settings, `Database`, batcher, identity key) on `app.state`, installs Access_Token and Service_Token verifiers and the `postgres` readiness check. Importing the app needs no keys or database.
 
 ### Planned services
@@ -203,7 +203,7 @@ pydantic-settings; settings subclass `common.settings.ServiceSettings` (shared `
 ### Images and local infrastructure
 
 - `docker/python.Dockerfile`: one multi-stage image per service (`--build-arg SERVICE=<uv package>`, optional `APP`), uv 0.8.4 builder with non-editable install, `python:3.13-slim-bookworm` runtime as UID 10001, `CMD run-service`; workers override the command. Keys are never baked in.
-- `docker-compose.yml` (project `blinkut`): `postgres:18.7`, `redis:8.12.2-alpine` (AOF, `volatile-lru`), single `redpanda` broker, `redpanda-console` (profile `operator`), one-shot `topics-init` and `migrate` (dbmate, one run per database as its owning role). Host ports bind to 127.0.0.1. Memory sizing comes from `.env`. Postgres uses `C.UTF-8`, tuned `postgresql.conf`, one role and database per service created by `deploy/postgres/init/`. No application service is in Compose yet; until task 4.9 `docker compose up -d --wait` exits 1 after the one-shots finish, so use `up -d` and `ps -a`.
+- `docker-compose.yml` (project `blinkut`): `postgres:18.7`, `redis:8.12.2-alpine` (AOF, `volatile-lru`), single `redpanda` broker, `redpanda-console` (profile `operator`), one-shot `topics-init` and `migrate` (dbmate, one run per database as its owning role). Host ports bind to 127.0.0.1. Memory sizing comes from `.env`. Postgres uses `C.UTF-8`, tuned `postgresql.conf`, one role and database per service created by `deploy/postgres/init/`. `inventory-api` (x3) and `inventory-worker` (x2, `deploy.replicas`, no host ports, only the secrets each needs) wait for `migrate` and `topics-init` to complete and for Postgres and Redpanda to be healthy. Other services are not in Compose yet, so `up -d --wait` still fails until they land.
 - `common.server.serve` runs Granian with one worker process; `common.app.create_app` wires logging, metrics, correlation, problem handlers, health and the lifespan.
 
 ### CI
@@ -257,8 +257,9 @@ Known limits at 10x: hot-row commit latency on one SKU (next: stock buckets), si
 | 4.4-4.6 | built | Reserve endpoint and API runtime; eval hooks, demo login, `seed_sku`; internal attach |
 | 5 | built | CI pipeline and `.gitleaks.toml` (not yet run on GitHub) |
 | 4.7 | built | `inventory.worker.commands.InventoryCommandHandler` (inbox claim, confirm or release, outbox in one transaction); not run by a process yet; no tests |
-| 4.8 | built | `inventory.worker.sweeper.ExpirySweeper`: `expire_due(500)` every 500 ms, drains at once on a full batch, survives DB errors; not run by a process yet; no tests |
-| 4.9-4.13 | planned | Worker wiring and Compose, inventory tests, checkpoint |
+| 4.8 | built | `inventory.worker.sweeper.ExpirySweeper`: `expire_due(500)` every 500 ms, drains at once on a full batch, survives DB errors; run by `inventory-worker`; no tests |
+| 4.9 | built | `inventory.worker.main:run`: relay, sweeper and command consumer as asyncio tasks, SIGTERM drains, any task ending exits 1 (Compose restarts); metrics on 9000; Compose services `inventory-api` x3, `inventory-worker` x2 |
+| 4.10-4.13 | planned | Inventory tests, checkpoint |
 | Day 2 | planned | Payment_Mock, Checkout, Catalog, Notifier, local gateway |
 | Day 3 | planned | Spike protection, observability, contract docs, k6, production Compose, TLS gateway, first deployment |
 | Day 4 | planned | Ops_Copilot, DLQ tooling, seeding, Fulfilment_Router, Restock_Advisor, chaos, Helm, Web_UI, full deployment, README |
@@ -295,3 +296,4 @@ Today the only Python code calling the inventory database is the batcher, `inven
 - **4.7** (2026-12-23): Inventory command handler: inbox claim, confirm or release, outbox event in one transaction.
 
 - **4.8** (2026-12-23): Expiry sweeper loop over `inventory.expire_due`.
+- **4.9** (2026-12-23): Inventory worker process and Compose services with replicas.
