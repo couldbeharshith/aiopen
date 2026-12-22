@@ -3,14 +3,14 @@ name = "inventory"
 version = "0.1.0"
 description = "Stock, reservations, eval hooks and waiting room"
 requires-python = ">=3.13,<3.14"
-dependencies = ["blinkut-common"]
+dependencies = ["common"]
 
 [project.scripts]
 inventory-api = "inventory.api.main:run"
 inventory-worker = "inventory.worker.main:run"
 
 [tool.uv.sources]
-blinkut-common = { workspace = true }
+common = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8.4,<0.9"]

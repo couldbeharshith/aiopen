@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Blinkut flash-sale backend monorepo"
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "blinkut-common",
+    "common",
     "inventory",
     "checkout",
     "catalog",
@@ -30,7 +30,7 @@ package = false
 members = ["libs/*", "services/*"]
 
 [tool.uv.sources]
-blinkut-common = { workspace = true }
+common = { workspace = true }
 inventory = { workspace = true }
 checkout = { workspace = true }
 catalog = { workspace = true }
@@ -49,7 +49,7 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "PERF", "RUF", "ASYNC", "P
 
 [tool.ruff.lint.isort]
 known-first-party = [
-    "blinkut_common",
+    "common",
     "inventory",
     "checkout",
     "catalog",
@@ -59,7 +59,7 @@ known-first-party = [
 ]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"blinkut_common.kafka.producer".msg = "Request handlers must not publish; write to the outbox instead."
+"common.kafka.producer".msg = "Request handlers must not publish; write to the outbox instead."
 "confluent_kafka".msg = "Request handlers must not publish; write to the outbox instead."
 
 [tool.ruff.lint.per-file-ignores]
@@ -73,7 +73,7 @@ venv = ".venv"
 include = ["."]
 exclude = ["**/__pycache__", "**/node_modules", "**/.*", "temp", "agent_temp", "web"]
 typeCheckingMode = "standard"
-strict = ["libs/blinkut-common/src"]
+strict = ["libs/common/src"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"

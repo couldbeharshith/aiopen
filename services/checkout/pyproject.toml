@@ -3,14 +3,14 @@ name = "checkout"
 version = "0.1.0"
 description = "Orders, checkout, payment webhook and saga"
 requires-python = ">=3.13,<3.14"
-dependencies = ["blinkut-common"]
+dependencies = ["common"]
 
 [project.scripts]
 checkout-api = "checkout.api.main:run"
 checkout-worker = "checkout.worker.main:run"
 
 [tool.uv.sources]
-blinkut-common = { workspace = true }
+common = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8.4,<0.9"]

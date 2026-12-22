@@ -56,7 +56,7 @@ The hackathon HTTP contract is fixed and must not change:
 | Payment_Mock (`services/payment_mock`) | `payment-mock` ×1 | Payment intents, cancel, refunds, delayed signed webhooks with fault injection. |
 | Notifier (`services/notifier`) | `notifier` ×1 | Notifications from order and expiry events, `GET /api/notifications`, Restock_Advisor. |
 | Ops_Copilot (`services/ops_copilot`) | `ops-copilot` ×1 | `POST /api/ops/ask`, DLQ admin API, MCP server at `/mcp`. |
-| Shared (`libs/blinkut-common`, package `blinkut_common`) | none | Settings, logging, metrics, tracing, problem details, auth, Postgres pool, outbox and inbox, Kafka producer and consumer runner, rate limits, resilience, event models, webhooks, DLQ. |
+| Shared (`libs/common`, package `common`) | none | Settings, logging, metrics, tracing, problem details, auth, Postgres pool, outbox and inbox, Kafka producer and consumer runner, rate limits, resilience, event models, webhooks, DLQ. |
 
 Infrastructure containers: `gateway` (Caddy), `postgres` (databases `inventory`, `checkout`, `catalog`, `payments`, `notifier`), `redis`, `redpanda`, `redpanda-console` (operator profile), one-shot `migrate` (dbmate) and `topics-init` (rpk), observability (`prometheus`, `loki`, `tempo`, `alloy`, `grafana`, `postgres-exporter`, `redis-exporter`, `cadvisor`), `toxiproxy` (chaos profile).
 
@@ -83,7 +83,7 @@ Planned layout. Paths appear as their tasks land.
 
 ```text
 .kiro/specs/blinkut-flash-sale/   spec: requirements, design, tasks (local-only, gitignored)
-libs/blinkut-common/              shared library (src/blinkut_common)
+libs/common/                      shared library (src/common)
 services/<name>/                  one uv workspace package per service (src/ layout, migrations/ for dbmate SQL)
 docker/python.Dockerfile          shared multi-stage image, ARG SERVICE
 docker-compose.yml                local stack; docker-compose.prod.yml and docker-compose.chaos.yml overrides
@@ -113,7 +113,7 @@ Python packages and console entrypoints (each service package has an `api` subpa
 | `notifier` | `notifier` |
 | `ops-copilot` (`ops_copilot`) | `ops-copilot` |
 
-Runtime dependencies are pinned exactly in `libs/blinkut-common/pyproject.toml`; services depend on `blinkut-common`. `uvloop` carries the marker `sys_platform != 'win32'` so the workspace also syncs on Windows; Granian picks uvloop automatically on Linux.
+Runtime dependencies are pinned exactly in `libs/common/pyproject.toml`; services depend on `common`. `uvloop` carries the marker `sys_platform != 'win32'` so the workspace also syncs on Windows; Granian picks uvloop automatically on Linux.
 
 ## Commands
 
@@ -133,7 +133,7 @@ Planned commands. They become valid as the matching tasks land.
 | Production stack | `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait` |
 | Export contracts | `uv run scripts/export_contracts.py` |
 | Catalog replay | `docker compose exec catalog-projector python -m catalog.replay` |
-| DLQ tool | `python -m blinkut_common.dlq list` and `python -m blinkut_common.dlq replay` |
+| DLQ tool | `python -m common.dlq list` and `python -m common.dlq replay` |
 | Load test | k6 from the `grafana/k6` Docker image via the runner scripts in `loadtest/` (PowerShell and Bash) |
 | Deployed smoke | `uv run scripts/smoke.py` |
 | Web_UI | `bun install`, `bun run dev`, `bun run lint`, `bun run build` in `web/` |
@@ -142,7 +142,7 @@ Planned commands. They become valid as the matching tasks land.
 
 - Error responses are RFC 9457 problem details: `{type, title, status, detail, code, correlation_id}`.
 - Middleware is pure ASGI, never `BaseHTTPMiddleware`.
-- Request handlers never publish to Kafka. Events go to the service's `outbox` table in the same transaction as the state change. A ruff banned-import rule (TID251 on `blinkut_common.kafka.producer` and `confluent_kafka`, ignored outside `**/api/**`) enforces this in `api` packages.
+- Request handlers never publish to Kafka. Events go to the service's `outbox` table in the same transaction as the state change. A ruff banned-import rule (TID251 on `common.kafka.producer` and `confluent_kafka`, ignored outside `**/api/**`) enforces this in `api` packages.
 - Consumers dedupe through the `inbox` table (or version guards in the catalog projector) inside the side-effect transaction, and store offsets only after commit.
 - Money is integer paise. Timestamps are `timestamptz`. IDs are UUIDv7 unless noted. `order_id = uuid5(ORDER_NAMESPACE, reservation_id)`.
 - Lock order is always reservation rows before SKU rows, SKU rows sorted by `(store_id, product_id)`.
@@ -232,7 +232,7 @@ Consumer groups: `inventory-commands`, checkout saga consumer, `catalog-projecto
 
 Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`.
 
-- **Day 1:** repo bootstrap (Git, uv workspace, `.env.example`, key generation); `blinkut_common` foundations (settings, logging, problem details, metrics, health, app factory, tokens, event envelope and registry, Postgres helpers, outbox, inbox, relay, consumer runner); Compose infrastructure and shared Dockerfile; Inventory_Service (migrations, `reserve_batch`, transitions, SKU batcher, reserve, eval hooks, demo login, attach, command consumer, sweeper, Compose wiring, property and integration tests); CI pipeline. Checkpoint: tests pass, one SKU hammered locally with Oversell_Count 0.
+- **Day 1:** repo bootstrap (Git, uv workspace, `.env.example`, key generation); `common` foundations (settings, logging, problem details, metrics, health, app factory, tokens, event envelope and registry, Postgres helpers, outbox, inbox, relay, consumer runner); Compose infrastructure and shared Dockerfile; Inventory_Service (migrations, `reserve_batch`, transitions, SKU batcher, reserve, eval hooks, demo login, attach, command consumer, sweeper, Compose wiring, property and integration tests); CI pipeline. Checkpoint: tests pass, one SKU hammered locally with Oversell_Count 0.
 - **Day 2:** Payment_Mock (webhook signing, intents, refunds, delivery worker with faults); Checkout_Service (migrations, idempotency store, saga `decide`, checkout, webhook, order query, worker, saga integration tests); Catalog_Service (projector, listing with caching and ETag, SSE, replay); Notification_Worker; local gateway routing. Checkpoint: full flow in Compose ends `CONFIRMED`.
 - **Day 3:** spike protection (GCRA limiter, concurrency limiter, queue budget, waiting room); observability (tracing, business metrics, Prometheus, Loki, Tempo, Alloy, Grafana dashboard); contract documentation; k6 suite (smoke, hammer, festival); production Compose, TLS gateway and first VM deployment. Checkpoint: deployed stack passes smoke, k6 smoke passes with Oversell_Count 0.
 - **Day 4:** Ops_Copilot (Prometheus and Loki tools, time resolution, deterministic analyzer, LLM layer, `/api/ops/ask`, MCP); DLQ tooling; festival seeding, Fulfilment_Router and Restock_Advisor; chaos suite; Helm chart and CI job; Web_UI; full deployment, load and chaos runs against it, README.md and ARCHITECTURE.md. Checkpoint: everything deployed and documented.
@@ -242,4 +242,4 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 
 - Day 1 in progress.
 - Done: task 1 (repository bootstrap): 1.1 Git repository, `.gitignore`, `.gitattributes`, this file. 1.2 uv workspace, package skeletons and tool config. 1.3 `.env.example` and `scripts/gen_keys.py`.
-- Next: task 2 (`blinkut_common` foundations), starting with 2.1 settings, logging, problem details and correlation middleware.
+- Next: task 2 (`common` foundations), starting with 2.1 settings, logging, problem details and correlation middleware.
