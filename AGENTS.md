@@ -266,4 +266,5 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 - Done: 2.5 `common.events` (`Envelope[T]`, `EVENT_REGISTRY`, payload models for all 15 event types, `TOPICS`, `make_envelope`, `decode_envelope`, `ORDER_NAMESPACE` / `order_id_for`; no producers or consumers yet).
 - Done: 2.7 `common.db` (`Database` pool: queue-budget acquire → 429 `OVERLOADED`, connection loss → 503 `DATABASE_UNAVAILABLE`, `transaction()`, `ping()`, orjson JSON codecs), `common.outbox` (`OutboxWriter`), `common.inbox` (`Inbox`); no service opens a database yet.
 - Done: 2.8 `common.kafka.producer` (`AIOProducer`: own asyncio wrapper over `confluent_kafka.Producer`, because the library's `confluent_kafka.aio.AIOProducer` rejects headers), `common.kafka.settings` (`KafkaSettings`), `common.relay` (`OutboxRelay`); no worker runs the relay yet.
-- Next: 2.9 consumer runner, 3.1 Compose infrastructure.
+- Done: 2.9 `common.kafka.consumer` (`ConsumerRunner` with `Subscription` header pre-filters, per-partition ordered workers, transient retry with pause, 5 handler retries then `<topic>.dlq`, `create_consumer`; workers pass their `AIOProducer` as `dead_letters`; no worker runs a consumer yet).
+- Next: 3.1 Compose infrastructure.
