@@ -130,7 +130,7 @@ Each service is a uv package under `services/<name>/` (`src/` layout, `api` subp
 
 | Service | Processes | Owns | Status |
 |---|---|---|---|
-| Inventory | `inventory-api` x3, `inventory-worker` x2 (relay, sweeper, command consumer, admission ticker) | Stock and reservations (source of truth), reserve, eval hooks, demo login, internal attach, waiting room; produces `inventory.events.v1`, `inventory.catalog.v1`; consumes `inventory.commands.v1` | API and SQL built; worker, sweeper, waiting room, Fulfilment_Router planned |
+| Inventory | `inventory-api` x3, `inventory-worker` x2 (relay, sweeper, command consumer, admission ticker) | Stock and reservations (source of truth), reserve, eval hooks, demo login, internal attach, waiting room; produces `inventory.events.v1`, `inventory.catalog.v1`; consumes `inventory.commands.v1` | API, SQL and command handler built; worker, sweeper, waiting room, Fulfilment_Router planned |
 | Checkout | `checkout-api` x2, `checkout-worker` x2 | Orders, idempotency store, webhook, saga (`decide`), commands and order events | planned |
 | Catalog | `catalog-api` x2, `catalog-projector` | CQRS read model, listing (L1 + Redis + ETag), SSE, replay | planned |
 | Payment_Mock | `payment-mock` | Intents, cancel, refunds, delayed signed webhooks with fault injection | planned |
@@ -147,6 +147,7 @@ Each service is a uv package under `services/<name>/` (`src/` layout, `api` subp
 - **`POST /api/cart/reserve`**: Access_Token auth; 201 `{reservation_id, store_id, product_id, qty, expires_at}`; replay with `Idempotent-Replayed: true`; 422 validation and `IDEMPOTENCY_KEY_REUSED`; 404; 409 `SOLD_OUT` / `PURCHASE_LIMIT`; 429 / 503 with `Retry-After`. Idempotency scope is user + store + product + key. Not wired yet: Admission_Pass, rate limits, `allow_nearest`.
 - **Eval and login**: `POST /api/eval/setup` and `GET /api/eval/stats` (mounted only when `EVAL_ENABLED` is exactly `true`), `POST /api/auth/demo-login` (not rate-limited yet). Oversell_Count is computed from current-epoch reservation rows, not counters. Users are token subjects only (UUIDv7, no user table).
 - **Attach** `POST /internal/reservations/{id}/attach`: Service_Token from `checkout` (audience `inventory`), body `{order_id, user_id}`, returns reservation, price, amount and new expiry (`PAYMENT_WINDOW_S + RESERVATION_GRACE_S`); idempotent for the same order; 404 for another user; 409 `RESERVATION_NOT_ACTIVE`.
+- **Command consumer** (`inventory.worker.commands.InventoryCommandHandler`, task 4.7): subscribes to `inventory.confirm_reservation` and `inventory.release_reservation` (group `inventory-commands`). One transaction: `Inbox.claim` (a duplicate returns at once), then the SQL transition, whose outbox event commits with it. The command's event id becomes the event's causation id; correlation id and `traceparent` carry over. Errors propagate to `ConsumerRunner` (retry, then DLQ). No process runs it yet (worker wiring is task 4.9).
 - **API runtime**: lifespan builds `InventoryRuntime` (settings, `Database`, batcher, identity key) on `app.state`, installs Access_Token and Service_Token verifiers and the `postgres` readiness check. Importing the app needs no keys or database.
 
 ### Planned services
@@ -169,7 +170,7 @@ Checkout: idempotency keys with request hash, `order_id = uuid5(ORDER_NAMESPACE,
 
 - Handlers never publish to Kafka; they insert into `outbox` in the state-change transaction. Ruff TID251 bans `common.kafka.producer` and `confluent_kafka` in `api` packages.
 - `OutboxRelay` (built, no worker runs it yet): advisory-lock leader per service, reads and deletes on the lock connection, batches of 1,000, idempotent producer (`acks=all`, lz4), delete only after ack, retry from the first failure.
-- `ConsumerRunner` (built, no worker runs it yet): one poll loop, per-partition ordered workers, header pre-filter, offsets stored after the handler's commit, transient errors pause and retry, handler errors retry 5 times (50 ms doubling, cap 1.6 s) then go to `<topic>.dlq` with `x-*` headers, invalid events go to the DLQ at once, backpressure, context restored from headers.
+- `ConsumerRunner` (built, only the command handler uses it, not run by a process yet): one poll loop, per-partition ordered workers, header pre-filter, offsets stored after the handler's commit, transient errors pause and retry, handler errors retry 5 times (50 ms doubling, cap 1.6 s) then go to `<topic>.dlq` with `x-*` headers, invalid events go to the DLQ at once, backpressure, context restored from headers.
 - `common.events`: `Envelope[T]` (`id` UUIDv7, `type`, `source`, `time`, `correlation_id`, `causation_id`, `aggregate_id`, `aggregate_version`, `schema_version`, `data`), `EVENT_REGISTRY` for all 15 event types (topic, partition key, model), `TOPICS`, `order_id_for`. Kafka headers: `event_type`, `event_id`, `correlation_id`, `traceparent`, `schema_version`, `has_order` (inventory only). Inventory events carry a `stock` snapshot.
 - Outbox and inbox DDL are `common.outbox.OUTBOX_DDL` and `common.inbox.INBOX_DDL`; every service migration uses them verbatim. `Inbox.claim` returns `False` for an already processed `(consumer, event_id)`.
 
@@ -215,7 +216,7 @@ Built: `server`, `app`, `metrics`, `health`, `settings`, `logging`, `context`, `
 
 ## Repository layout
 
-Built: `libs/common`, `services/<name>` (inventory has API and SQL; the others are health-only skeletons; worker entrypoints exit "not implemented"), `scripts/gen_keys.py`, `docker/python.Dockerfile`, `docker-compose.yml`, `deploy/postgres/`, `deploy/redpanda/topics-init.sh`, `.github/workflows/ci.yml`, `.gitleaks.toml`, `.env.example`, `conftest.py` (Hypothesis profiles `dev` 100, `ci` 300), `AGENTS.md`, this file. Planned: production and chaos Compose overrides, `deploy/` (caddy, grafana, host, helm), `loadtest/`, `chaos/`, `docs/`, `web/`, `scripts/export_contracts.py` and `smoke.py`, `README.md`.
+Built: `libs/common`, `services/<name>` (inventory has API, SQL and command handler; the others are health-only skeletons; worker entrypoints exit "not implemented"), `scripts/gen_keys.py`, `docker/python.Dockerfile`, `docker-compose.yml`, `deploy/postgres/`, `deploy/redpanda/topics-init.sh`, `.github/workflows/ci.yml`, `.gitleaks.toml`, `.env.example`, `conftest.py` (Hypothesis profiles `dev` 100, `ci` 300), `AGENTS.md`, this file. Planned: production and chaos Compose overrides, `deploy/` (caddy, grafana, host, helm), `loadtest/`, `chaos/`, `docs/`, `web/`, `scripts/export_contracts.py` and `smoke.py`, `README.md`.
 
 ## Key decisions
 
@@ -239,6 +240,7 @@ Built: `libs/common`, `services/<name>` (inventory has API and SQL; the others a
 - Per-user limit counts only the current `epoch`; re-reserve also applies it. A batch without grants writes nothing.
 - Eval setup emits `reservation.released` (reason `reseed`) per released hold and uses `NOWAIT` plus retry to avoid deadlock. `EVAL_ENABLED` is read at import and only `true` mounts the router.
 - Attach returns price and amount so checkout needs no catalog lookup; `PENDING_PAYMENT` is idempotent only while unexpired.
+- The command handler treats `IGNORED`, `ALREADY_CONFIRMED`, `NOT_FOUND` and `CONFIRM_FAILED` as normal outcomes (the SQL already wrote any event), so only infrastructure errors retry. (Task 4.7)
 - CI uses the gitleaks CLI tarball (checksum pinned), pinned action SHAs and uv 0.8.4, and always the Hypothesis `ci` profile.
 
 Known limits at 10x: hot-row commit latency on one SKU (next: stock buckets), single Postgres and broker, one relay leader per service, Python CPU on the reserve path.
@@ -254,13 +256,14 @@ Known limits at 10x: hot-row commit latency on one SKU (next: stock buckets), si
 | 4.1-4.3 | built | Inventory migrations (schema, `reserve_batch`, transitions), `ReserveBatcher` |
 | 4.4-4.6 | built | Reserve endpoint and API runtime; eval hooks, demo login, `seed_sku`; internal attach |
 | 5 | built | CI pipeline and `.gitleaks.toml` (not yet run on GitHub) |
-| 4.7-4.13 | planned | Command consumer, sweeper loop, worker wiring and Compose, inventory tests, checkpoint |
+| 4.7 | built | `inventory.worker.commands.InventoryCommandHandler` (inbox claim, confirm or release, outbox in one transaction); not run by a process yet; no tests |
+| 4.8-4.13 | planned | Sweeper loop, worker wiring and Compose, inventory tests, checkpoint |
 | Day 2 | planned | Payment_Mock, Checkout, Catalog, Notifier, local gateway |
 | Day 3 | planned | Spike protection, observability, contract docs, k6, production Compose, TLS gateway, first deployment |
 | Day 4 | planned | Ops_Copilot, DLQ tooling, seeding, Fulfilment_Router, Restock_Advisor, chaos, Helm, Web_UI, full deployment, README |
 | Day 5 | planned | Grader dry run, final polish |
 
-Today the only Python code calling the inventory database is the batcher, `inventory.seed` and the attach call. No relay, worker or application container runs; the Compose stack has only data stores and one-shots.
+Today the only Python code calling the inventory database is the batcher, `inventory.seed`, the attach call and the command handler. No relay, worker or application container runs; the Compose stack has only data stores and one-shots.
 
 ## Change log
 
@@ -288,3 +291,4 @@ Today the only Python code calling the inventory database is the batcher, `inven
 - **4.5** (2026-12-23): Eval hooks, demo login, `inventory.seed_sku`.
 - **4.6** (2026-12-23): Internal attach endpoint, first Service_Token route.
 - **ARCHITECTURE.md** (2026-12-23): Condensed to a short overview, diagrams, status and change log.
+- **4.7** (2026-12-23): Inventory command handler: inbox claim, confirm or release, outbox event in one transaction.
