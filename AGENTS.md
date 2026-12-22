@@ -154,6 +154,7 @@ Planned commands. They become valid as the matching tasks land.
 ## Conventions
 
 - Error responses are RFC 9457 problem details: `{type, title, status, detail, code, correlation_id}`, `type` = `urn:blinkut:problem:<code-kebab>`. Raise `common.problems.ProblemError(status, code, detail)` from handlers; validation errors add an `errors` list.
+- Auth: settings of services that handle tokens extend `common.auth.AuthSettings`; call `install_auth(app, ...)` at startup, then protect routes with `user: CurrentUser` or `Depends(require_service("checkout"))`. Outgoing internal calls send `ServiceTokenSigner.authorization_header(<target>)`.
 - Service settings subclass `common.settings.ServiceSettings`. Log through `common.logging.get_logger()`; event names are dotted (`http.request`).
 - Middleware is pure ASGI, never `BaseHTTPMiddleware`.
 - Request handlers never publish to Kafka. Events go to the service's `outbox` table in the same transaction as the state change. A ruff banned-import rule (TID251 on `common.kafka.producer` and `confluent_kafka`, ignored outside `**/api/**`) enforces this in `api` packages.
@@ -258,4 +259,5 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 - Done: task 1 (repository bootstrap): 1.1 Git repository, `.gitignore`, `.gitattributes`, this file. 1.2 uv workspace, package skeletons and tool config. 1.3 `.env.example` and `scripts/gen_keys.py`. Follow-up to 1.1: `ARCHITECTURE.md` added; it now records status and a change log for every task.
 - Done: 2.1 `common.settings`, `common.logging`, `common.context`, `common.problems`, `common.correlation` (not yet wired into the service apps).
 - Done: 3.2 `docker/python.Dockerfile` (`--build-arg SERVICE=<uv package>`, optional `APP=<console script>`; default `<SERVICE>-api`, else `<SERVICE>`; workers override the command) and `.dockerignore`.
+- Done: 2.3 `common.auth` (Access_Token and Service_Token issue and verify, JWKS and key loaders, `require_user` / `require_service` dependencies; not yet used by any route).
 - Next: 2.2 metrics, health endpoints and the app factory (wires logging, `CorrelationMiddleware` and `install_problem_handlers`).

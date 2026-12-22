@@ -350,10 +350,15 @@ Every service is a uv workspace package under `services/<name>/` with a `src/` l
 
 Services read them from `SECRETS_DIR` (`/run/secrets` in containers). Compose is planned to mount each container only the files it needs.
 
-Planned token design:
+Tokens (built in `common.auth`, task 2.3; no service uses them yet):
 
-- **Access_Token:** EdDSA JWT with `iss` `blinkut-identity`, `aud` `blinkut-api`, `sub`, `name`, `iat`, `exp` (`ACCESS_TOKEN_TTL_S`, default 24 h). Verification allows `JWT_LEEWAY_S` (30 s) and caches verified claims in a bounded LRU until `exp`. In production an identity provider would hold this role.
-- **Service_Token:** EdDSA JWT with `iss` = calling service, `aud` = target service, `exp` +`SERVICE_TOKEN_TTL_S` (300 s), cached per audience and reused for `SERVICE_TOKEN_REUSE_S` (240 s). The receiver checks the signature against the caller's key in `jwks.json`, the allowed caller list and `aud`. Asymmetric keys mean verifiers cannot mint tokens.
+- **Access_Token:** EdDSA JWT (header `kid` `blinkut-identity`) with `iss` `blinkut-identity`, `aud` `blinkut-api`, `sub`, `name`, `iat`, `exp` (`ACCESS_TOKEN_TTL_S`, default 24 h). `issue_access_token(identity_key, sub, name, ttl_s)` signs one (about 40 µs); only `inventory-api` will hold `identity.pem`. In production an identity provider would hold this role.
+  - `verify_access_token(token, public_key)` checks the signature (algorithm pinned to `EdDSA`), `iss`, `aud`, the required claims and the lifetime with `JWT_LEEWAY_S` (30 s): a token is expired once `now >= exp + leeway` and rejected if `iat > now + leeway`. Tokens longer than 4,096 characters are rejected before parsing.
+  - `AccessTokenVerifier` wraps it with a bounded LRU (default 50,000 entries) of verified claims keyed by the token string. A hit skips Ed25519 verification (about 120 µs) and is served until `exp + leeway`, then evicted. Failed verifications are not cached.
+- **Service_Token:** EdDSA JWT with header `kid` and `iss` = calling service, `aud` = target service, `iat`, `exp` = `iat` + `SERVICE_TOKEN_TTL_S` (300 s). `ServiceTokenSigner(service, private_key)` caches one token per audience and reuses it for `SERVICE_TOKEN_REUSE_S` (240 s), so a reused token always has at least 59 s left. `authorization_header(audience)` returns the `Authorization` header for httpx calls.
+  - `ServiceTokenVerifier(service, jwks_keys)` reads the unverified `kid`, rejects callers outside the route's allowed list before any cryptography, verifies the signature with that caller's key from `jwks.json`, and requires `iss == kid` and `aud` = this service. The identity key is never accepted for Service_Tokens. Asymmetric keys mean verifiers cannot mint tokens.
+- **FastAPI wiring:** `install_auth(app, access_verifier=..., service_verifier=...)` stores the verifiers on `app.state`. `require_user` (or the `CurrentUser` annotated type) and `require_service("checkout", ...)` read the `Authorization: Bearer` header. Missing tokens answer 401 `UNAUTHENTICATED` with `WWW-Authenticate: Bearer`; invalid, expired, wrong-audience or disallowed-caller tokens answer 401 with `WWW-Authenticate: Bearer error="invalid_token"`, both as problem details.
+- **Settings and keys:** `AuthSettings` (extends `ServiceSettings`) adds `SECRETS_DIR`, `ACCESS_TOKEN_TTL_S`, `JWT_LEEWAY_S`, `SERVICE_TOKEN_TTL_S` and `SERVICE_TOKEN_REUSE_S` (reuse must be shorter than the TTL). `load_jwks`, `load_identity_key`, `load_access_token_verifier`, `load_service_token_verifier` and `load_service_token_signer` build everything from the files in `SECRETS_DIR`; JWKS entries other than OKP/Ed25519 with `alg` `EdDSA` are skipped.
 - **Admission_Pass:** `base64url(user|sku|exp).hmac_sha256`, valid for `ADMISSION_PASS_TTL_S` (120 s), verified without I/O.
 - **Webhook signature:** `X-Signature: t=<unix>,v1=<hex>` with HMAC-SHA256 over `"<t>.<raw body>"` using `WEBHOOK_SECRET`, tolerance `WEBHOOK_TOLERANCE_S` (300 s).
 - **Operator key:** bearer `OPS_API_KEY` for `/api/ops/*`, `/mcp` and admin endpoints.
@@ -461,7 +466,7 @@ Package `common`, imported as `common`. It pins every runtime dependency exactly
 | `common.problems` | built | `ProblemError`, `problem_response(...)`, `install_problem_handlers(app)` for RFC 9457 bodies |
 | `common.correlation` | built | `CorrelationMiddleware` (pure ASGI): correlation and trace context, `X-Correlation-ID`, sampled access logs, 500 `INTERNAL` for unhandled exceptions |
 | metrics, health, app factory | planned | RED middleware, `/healthz`, `/readyz`, `create_app(...)` |
-| `common.auth` | planned | Access_Token and Service_Token issue and verify, JWKS loading, FastAPI dependencies |
+| `common.auth` | built | `AuthSettings`, `issue_access_token`, `verify_access_token`, `AccessTokenVerifier` (LRU of verified claims), `ServiceTokenSigner` (per-audience reuse), `ServiceTokenVerifier`, JWKS and key loaders, `install_auth`, `require_user` / `CurrentUser`, `require_service(...)` |
 | `common.events` | planned | `Envelope[T]`, `EVENT_REGISTRY` with topic and partition key per event type, event models |
 | Postgres, `OutboxWriter`, `Inbox` | planned | asyncpg pool with queue budget, transaction helper |
 | `common.kafka` | planned | producer, `OutboxRelay`, `ConsumerRunner` with DLQ |
@@ -531,6 +536,9 @@ Each entry gives the decision, the reason and the cost accepted.
 20. **Middleware-created traces use flags `00` (not sampled).** Head sampling at 10% is decided by the OpenTelemetry setup in the tracing task; until then the ids only link log lines. (Task 2.1)
 21. **One image per service package, chosen at build time, with the process chosen by command.** `ARG SERVICE` selects the uv package; `ARG APP` (default `<SERVICE>-api`, else `<SERVICE>`) selects the default console script, checked at build time. API and worker of one package share an image and differ only in `command`. Workspace packages are installed non-editable, so the runtime stage contains only the virtual environment, not the source tree. Cost: one image build per package. (Task 3.2)
 22. **The uv builder image is pinned to the uv version that writes `uv.lock` (0.8.4).** Builds stay reproducible with `--frozen`; bump the tag together with local uv. (Task 3.2)
+23. **Token lifetimes are checked by `common.auth`, not PyJWT, against an injectable clock.** The LRU cache and the verifier then share one expiry rule (`now < exp + leeway`), and tests can issue and verify at fixed times. PyJWT still checks signature, algorithm, `iss`, `aud` and required claims. (Task 2.3)
+24. **Service_Token keys are selected by the JWT header `kid`, which must equal `iss`.** The allowed-caller check runs on the header before any signature work, so disallowed callers cost one base64 decode. Service_Tokens are not cached on the verifier side (about 120 µs each on the internal attach path). (Task 2.3)
+25. **Verifiers live on `app.state`, installed by `install_auth(app, ...)`.** Routers can declare `require_user` and `require_service(...)` at import time while keys load at startup. Cost: a missing `install_auth` surfaces as a 500 on the first authenticated request, not at import. (Task 2.3)
 
 Known limits at 10x: hot-row commit latency on one SKU (next step: split stock into buckets), single Postgres and single broker, one outbox relay leader per service, and Python CPU on the reserve path.
 
@@ -544,6 +552,7 @@ Known limits at 10x: hot-row commit latency on one SKU (next step: split stock i
 | 1.2 | uv workspace (`libs/*`, `services/*`) with exact runtime pins in `libs/common`; ruff (including TID251), pyright (strict on `libs/common/src`) and pytest config with markers `unit`, `property`, `integration`; Hypothesis profiles in `conftest.py`; package skeletons for `common` and all six services. Each API is an empty FastAPI app started by `common.server.serve` on port 8000; worker and projector entrypoints exit with "not implemented yet" |
 | 1.3 | `.env.example` with every configuration key; `scripts/gen_keys.py` generating the identity key, one Ed25519 key per service, `admission-pass.key` and `jwks.json` |
 | 2.1 | `common.settings` (`ServiceSettings` base), `common.logging` (structlog and stdlib JSON lines via orjson), `common.context` (Correlation_ID and W3C trace context in contextvars), `common.problems` (RFC 9457 handlers for `ProblemError`, HTTP errors and validation errors), `common.correlation` (`CorrelationMiddleware`: `X-Correlation-ID`, `traceparent`, sampled access logs, 500 `INTERNAL`). Library code only; no service installs them until the app factory (task 2.2) |
+| 2.3 | `common.auth`: EdDSA Access_Token issue and verify with an LRU of verified claims, `ServiceTokenSigner` with per-audience reuse, `ServiceTokenVerifier` against `jwks.json`, key and JWKS loaders, `AuthSettings`, `install_auth`, `require_user` / `CurrentUser` and `require_service(...)` FastAPI dependencies answering 401 problem details. Library code only; no route uses it yet |
 
 | 3.2 | `docker/python.Dockerfile`: shared multi-stage image (`ARG SERVICE`, optional `ARG APP`), uv builder with `uv sync --frozen --no-dev --package`, non-editable install with compiled bytecode, `python:3.13-slim-bookworm` runtime as non-root UID 10001, `CMD` running the package's console script; `.dockerignore` |
 
@@ -553,7 +562,7 @@ No routes, database schemas, events, workers, Compose stack or deployment exist 
 
 Everything else in this document, in task order:
 
-- Day 1: rest of the `common` foundations (metrics, health, app factory, tokens, events, Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure; Inventory_Service; CI.
+- Day 1: rest of the `common` foundations (metrics, health, app factory, events, Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure; Inventory_Service; CI.
 - Day 2: Payment_Mock, Checkout_Service, Catalog_Service, Notification_Worker, local gateway routing.
 - Day 3: spike protection, observability stack, contract docs, k6 suite, production Compose, TLS gateway and first VM deployment.
 - Day 4: Ops_Copilot, DLQ tooling, festival seeding, Fulfilment_Router, Restock_Advisor, chaos suite, Helm chart, Web_UI, full deployment with load and chaos runs, README.
@@ -567,4 +576,5 @@ One entry per completed task, newest last.
 - **1.2** (2026-12-22): Created the uv workspace with `common` and six service packages, console entrypoints and empty FastAPI apps; pinned runtime dependencies; added the TID251 outbox rule, uvloop Windows marker and OTLP/HTTP exporter. Renamed the shared library from `blinkut-common` to `common`.
 - **1.3** (2026-12-22): Added `.env.example` with every configuration key and `scripts/gen_keys.py` for Ed25519 identity and service keys, the Admission_Pass HMAC secret and `jwks.json`. Webhook delivery settings use the `WEBHOOK_` prefix.
 - **2.1** (2026-12-22): Added the first `common` modules: `ServiceSettings`, JSON logging for structlog and stdlib, request context (Correlation_ID, W3C trace context), RFC 9457 problem handlers with URN `type` values, and the pure ASGI `CorrelationMiddleware` that also turns unhandled exceptions into 500 `INTERNAL`.
+- **2.3** (2026-12-22): Added `common.auth`: Ed25519 Access_Tokens with an LRU of verified claims, per-audience Service_Tokens verified by caller `kid` against `jwks.json`, `AuthSettings`, key loaders and the `require_user` / `require_service` dependencies (401 problem details with `WWW-Authenticate`).
 - **3.2** (2026-12-22): Added the shared multi-stage `docker/python.Dockerfile` (uv 0.8.4 builder, non-editable install with compiled bytecode, slim non-root runtime, `SERVICE` and `APP` build args selecting the console script) and `.dockerignore`.
