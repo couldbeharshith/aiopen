@@ -1,0 +1,527 @@
+# Blinkut Flash Sale: Architecture
+
+This file is the living architecture record of the repository. It is updated with every completed task: the implementation status, the affected sections and diagrams, and a change-log entry land in the same commit as the task's changes. Anything not listed as built in [Implementation status](#implementation-status) is planned design, not running code.
+
+## Purpose and system overview
+
+Blinkut runs 500 dark stores and drops 50,000 units of 20 hot products at 20:00 on festival night. The backend must survive that spike with zero oversell, keep checkout working at 3,000+ requests per second, and show stock in the app that lags the shelves by seconds.
+
+The platform is a Python 3.13 monorepo of six services (FastAPI, Pydantic v2, Granian with uvloop, orjson, asyncpg, no ORM):
+
+- Postgres 18 is the source of truth, with one database and role per service.
+- Redis 8 holds the listing cache, rate limits and the waiting room.
+- Redpanda (Kafka API) carries all events. Services write events to an outbox table in the same transaction as the state change, and a relay publishes them.
+- Caddy is the TLS gateway. Everything runs with Docker Compose on one Azure VM (`Standard_D8as_v5`, Ubuntu 24.04) behind a DuckDNS hostname.
+- A Next.js Web_UI is deployed on Vercel and calls the public API.
+
+The design makes the common flash-sale answers ("sold out", "slow down") nearly free and the rare answer ("you got it") strictly correct. Stock decisions are serialized per SKU by a Postgres row lock, and each replica batches concurrent reservations for one SKU into one database call.
+
+The public HTTP contract is fixed by the hackathon brief:
+
+| Endpoint | Owner |
+|---|---|
+| `GET /api/stores/:storeId/products` | Catalog |
+| `POST /api/cart/reserve` | Inventory |
+| `POST /api/checkout` with `Idempotency-Key` | Checkout |
+| `POST /api/payments/webhook` with `X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` | Checkout |
+| `GET /api/orders/:id` | Checkout |
+| `POST /api/eval/setup` (plus `GET /api/eval/stats`) | Inventory |
+
+The webhook secret on the deployment is `whsec_aiopen_r2_test`, the only secret allowed in the repository.
+
+### Consistency model
+
+- **Inventory (strong):** reserve, confirm, release, expire and re-seed all take the SKU's `inventory` row lock, so decisions are linearizable per SKU. Database `CHECK` constraints enforce `available >= 0` and `available + held + confirmed = total`.
+- **Across services (eventual, effectively once):** state changes and their events commit together through the outbox. Delivery is at least once. Consumers dedupe through an inbox table or version guards, so each event has its effect once.
+- **Read model (bounded staleness, monotonic per SKU):** every inventory event carries a full stock snapshot with `aggregate_version`. The catalog projector applies a snapshot only if its version is higher. Target staleness is under 2 s at p95.
+- **Saga (no isolation, with compensations):** the `PENDING_PAYMENT` status of the order and of the reservation act as semantic locks. Every failure path has a compensation: release, cancel intent or refund.
+
+## Architecture diagrams
+
+All diagrams show the target design. See [Implementation status](#implementation-status) for what exists today.
+
+### Containers, data stores and calls
+
+```mermaid
+flowchart LR
+  subgraph External
+    UI["Web_UI (Vercel)"]
+    K6["k6 / graders"]
+    OPR["Operator / MCP client"]
+  end
+
+  GW["gateway (Caddy)<br/>TLS, routing, CORS,<br/>blocks /internal/*"]
+  UI --> GW
+  K6 --> GW
+  OPR --> GW
+
+  subgraph APIs
+    CAT["catalog-api x2"]
+    INV["inventory-api x3"]
+    CHK["checkout-api x2"]
+    NOT["notifier x1"]
+    OPS["ops-copilot x1"]
+    PAY["payment-mock x1"]
+  end
+
+  subgraph Workers
+    INVW["inventory-worker x2<br/>relay, sweeper,<br/>command consumer, admission ticker"]
+    CHKW["checkout-worker x2<br/>relay, saga consumer,<br/>saga action runner"]
+    PROJ["catalog-projector x1"]
+  end
+
+  GW --> CAT
+  GW --> INV
+  GW --> CHK
+  GW --> NOT
+  GW --> OPS
+  GW --> GRAF["grafana"]
+
+  CHK -- "attach (Service_Token)" --> INV
+  CHK -- "intents, cancel, refunds" --> PAY
+  CHKW -- "intents, cancel, refunds" --> PAY
+  PAY -- "signed webhook" --> CHK
+
+  subgraph Data
+    PGI[("Postgres: inventory")]
+    PGK[("Postgres: checkout")]
+    PGC[("Postgres: catalog")]
+    PGP[("Postgres: payments")]
+    PGN[("Postgres: notifier")]
+    RDS[("Redis")]
+    RP[("Redpanda")]
+  end
+
+  INV --> PGI
+  INV --> RDS
+  INVW --> PGI
+  INVW --> RDS
+  CHK --> PGK
+  CHKW --> PGK
+  CAT --> PGC
+  CAT --> RDS
+  PROJ --> PGC
+  PROJ --> RDS
+  PAY --> PGP
+  NOT --> PGN
+
+  INVW <--> RP
+  CHKW <--> RP
+  RP --> PROJ
+  RP --> NOT
+  OPS -- "DLQ list, replay" --> RP
+
+  OPS --> PROM[("Prometheus")]
+  OPS --> LOKI[("Loki")]
+```
+
+Only two synchronous calls cross service boundaries: checkout → inventory attach and checkout → payment-mock. Everything else goes through Redpanda.
+
+### Event flows
+
+```mermaid
+flowchart LR
+  subgraph inventory
+    IO[("outbox")] --> IR["relay (inventory-worker)"]
+    ICC["command consumer"]
+  end
+  subgraph checkout
+    KO[("outbox")] --> KR["relay (checkout-worker)"]
+    KSC["saga consumer"]
+  end
+
+  IR --> TEV["inventory.events.v1"]
+  IR --> TCAT["inventory.catalog.v1"]
+  KR --> TCMD["inventory.commands.v1"]
+  KR --> TORD["checkout.orders.v1"]
+
+  TCMD --> ICC
+  TEV -- "has_order=1" --> KSC
+  TEV --> PROJ["catalog-projector"]
+  TCAT --> PROJ
+  TEV -- "reservation.expired" --> NOTI["notifier (group notifier)"]
+  TORD --> NOTI
+  TEV -- "reservation.confirmed" --> RST["notifier (group restock)"]
+
+  PROJ --> RM[("catalog read model + Redis L2")]
+  PROJ -- "pub/sub catalog:events:{store}" --> SSE["catalog-api L1 invalidation, SSE"]
+```
+
+Failed messages go to `<topic>.dlq` after retries; Ops_Copilot and the `common.dlq` CLI list and replay them.
+
+### Reserve (hot path)
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant I as inventory-api
+  participant R as Redis
+  participant B as SKU batcher
+  participant P as Postgres
+  C->>I: POST /api/cart/reserve
+  I->>I: verify Access_Token (LRU-cached claims)
+  I->>R: GCRA rate limit (user, ip), one round trip
+  alt flash product
+    I->>I: verify Admission_Pass (HMAC, no I/O)
+  end
+  alt sold-out flag set (250 ms TTL)
+    I-->>C: 409 SOLD_OUT, no I/O
+  else
+    I->>B: enqueue (user, qty, reservation_id)
+    B->>P: SELECT inventory.reserve_batch(...), one round trip
+    P-->>B: outcomes + stock snapshot
+    B-->>I: result per request
+    I-->>C: 201 reservation or 409
+  end
+```
+
+### Checkout saga
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant K as checkout-api
+  participant I as inventory-api
+  participant PM as payment-mock
+  participant KW as checkout-worker
+  participant RP as Redpanda
+  participant IW as inventory-worker
+  C->>K: POST /api/checkout (Idempotency-Key)
+  K->>K: claim idempotency key
+  K->>I: POST /internal/reservations/{id}/attach
+  I-->>K: reservation details, expiry extended
+  K->>K: tx: order PENDING_PAYMENT + outbox order.created
+  K->>PM: create intent (Idempotency-Key = order_id), 300 ms timeout
+  K-->>C: 201 PENDING_PAYMENT
+  PM-->>K: signed webhook payment.succeeded (delayed, maybe duplicated)
+  K->>K: tx: verify, inbox, decide, outbox confirm command
+  KW->>RP: relay inventory.confirm_reservation
+  RP->>IW: confirm command
+  IW->>IW: tx: inbox, PENDING_PAYMENT to CONFIRMED, outbox reservation.confirmed
+  IW->>RP: relay reservation.confirmed
+  RP->>KW: reservation.confirmed
+  KW->>KW: tx: inbox, order CONFIRMED, outbox order.confirmed
+```
+
+Compensations:
+
+- `payment.failed` → order `FAILED` and an `inventory.release_reservation` command.
+- Payment deadline passed → `RECONCILE` (query the intent). If it succeeded, continue as success. Otherwise `CANCEL_INTENT` → order `EXPIRED` and a release command. If the cancel reports the intent already succeeded, continue as success.
+- `reservation.confirm_failed` after a successful payment → `REFUND` → order `REFUNDED`.
+- `payment.succeeded` after `EXPIRED` or `FAILED` (late payment) → confirm command with `allow_rereserve=true`. Inventory re-reserves if stock exists (`CONFIRMED`), otherwise `confirm_failed` → refund.
+
+Timing margins: checkout sets `deadline_at = attach_time + PAYMENT_WINDOW_S` (600 s). Inventory sets the reservation expiry to `attach_time + PAYMENT_WINDOW_S + RESERVATION_GRACE_S` (60 s more), so the checkout timeout path normally runs before the inventory sweeper can expire a paid hold.
+
+### Order status
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING_PAYMENT
+  PENDING_PAYMENT --> CONFIRMED: paid and reservation confirmed
+  PENDING_PAYMENT --> FAILED: payment failed
+  PENDING_PAYMENT --> EXPIRED: deadline, intent cancelled
+  PENDING_PAYMENT --> REFUNDED: paid, confirm failed, refunded
+  FAILED --> CONFIRMED: late success, re-reserve ok
+  EXPIRED --> CONFIRMED: late success, re-reserve ok
+  FAILED --> REFUNDED: late success, re-reserve failed
+  EXPIRED --> REFUNDED: late success, re-reserve failed
+```
+
+`CONFIRMED` and `REFUNDED` are final. At most one refund is ever requested per order.
+
+### Reservation status
+
+```mermaid
+stateDiagram-v2
+  [*] --> HELD: reserve
+  HELD --> PENDING_PAYMENT: attach (checkout)
+  HELD --> RELEASED: release command
+  HELD --> EXPIRED: sweeper, TTL passed
+  PENDING_PAYMENT --> CONFIRMED: confirm command
+  PENDING_PAYMENT --> RELEASED: release command
+  PENDING_PAYMENT --> EXPIRED: sweeper, window + grace passed
+  EXPIRED --> CONFIRMED: confirm with allow_rereserve, stock available
+  RELEASED --> CONFIRMED: confirm with allow_rereserve, stock available
+```
+
+A stale command never releases confirmed stock. Commands that do not apply are acknowledged without change, or answered with `reservation.confirm_failed`.
+
+## Gateway routing
+
+| Path | Upstream |
+|---|---|
+| `/api/stores/*/restock-suggestions` | `notifier` |
+| `/api/stores/*` | `catalog-api` |
+| `/api/cart/*`, `/api/eval/*`, `/api/auth/*`, `/api/waiting-room/*` | `inventory-api` |
+| `/api/checkout`, `/api/payments/webhook`, `/api/orders/*` | `checkout-api` |
+| `/api/notifications` | `notifier` |
+| `/api/ops/*`, `/mcp` | `ops-copilot` |
+| `/grafana/*` | `grafana` (basic auth when `OPS_DASHBOARD_PASSWORD` is set) |
+| `/docs/{service}`, `/openapi/{service}.json` | the service's FastAPI docs |
+| `/internal/*` | 404, never routed |
+| `/api/eval/*` while `EVAL_ENABLED != "true"` | 404 |
+
+Caddy discovers Compose replicas through Docker DNS (`dynamic a <service> 8000`, `lb_policy least_conn`), sets `X-Forwarded-For`, disables buffering for SSE and handles CORS for `ALLOWED_ORIGINS`, including preflight.
+
+## Services
+
+Every service is a uv workspace package under `services/<name>/` with a `src/` layout, an `api` subpackage and, where needed, a worker module. Each API process listens on port 8000 and exposes `/metrics` on port 9000. Each owns one Postgres database; no service reads another service's database.
+
+### Inventory_Service (`services/inventory`)
+
+- **Responsibility:** source of truth for stock per store and product, reservations, `POST /api/cart/reserve`, eval hooks (`/api/eval/setup`, `/api/eval/stats`), demo login (`/api/auth/demo-login`), waiting room (`/api/waiting-room/...`), internal attach, festival seeding.
+- **Processes:** `inventory-api` ×3 (`inventory.api.main:run`), `inventory-worker` ×2 (`inventory.worker.main:run`) running the outbox relay (leader), expiry sweeper (leader, safe with many instances), command consumer (group `inventory-commands`) and admission ticker (leader).
+- **Owned data:** database `inventory` with `stores`, `products`, `inventory` (counters `total`, `available`, `held`, `confirmed`, `version`, `epoch`, `is_flash`, `per_user_limit`), `reservations`, `store_neighbors`, `outbox`, `inbox`. Redis keys `wr:{sku}:*` for the waiting room.
+- **Produces:** `inventory.events.v1` (`reservation.created|confirmed|released|expired|confirm_failed`, `stock.adjusted`), `inventory.catalog.v1` (`store.upserted`, `product.upserted`).
+- **Consumes:** `inventory.commands.v1` (`inventory.confirm_reservation`, `inventory.release_reservation`).
+- **Key components:**
+  - SKU batcher: one queue per SKU per replica, at most one in-flight database call per SKU, batches up to 256 requests. The first request on an idle SKU goes immediately.
+  - `inventory.reserve_batch` (PL/pgSQL): lock the SKU row, resolve idempotent replays, apply `per_user_limit`, allocate greedily in arrival order, update counters, insert reservations and one outbox row per grant, all in one round trip.
+  - Sold-out flag: per replica, 250 ms TTL. A stale flag can cause a brief false 409 but never an oversell.
+  - Fulfilment_Router: with `allow_nearest`, a sold-out result tries the nearest stores within `NEAREST_RADIUS_KM` (precomputed neighbors, up to 5 attempts).
+  - Waiting_Room: Redis tickets and an admission pointer advanced by `ADMISSION_RATE` per second per Flash_Product. Admitted users get an Admission_Pass that the reserve handler verifies locally.
+  - Attach (`POST /internal/reservations/{id}/attach`, caller `checkout`): moves a `HELD` reservation to `PENDING_PAYMENT`, sets `order_id` and extends expiry. It is idempotent for the same `order_id` and changes no stock counters.
+- **Invariants:** `available + held + confirmed = total`, no negative counter, Oversell_Count 0. Lock order is always reservation rows before SKU rows, SKU rows sorted by `(store_id, product_id)`. Confirmed stock is never released by a stale command.
+
+### Checkout_Service (`services/checkout`)
+
+- **Responsibility:** orders, `POST /api/checkout`, `POST /api/payments/webhook`, `GET /api/orders/:id`, and orchestration of the checkout saga.
+- **Processes:** `checkout-api` ×2, `checkout-worker` ×2 running the outbox relay (leader), saga consumer (on `inventory.events.v1`, pre-filtered to events with `has_order=1`) and saga action runner (`FOR UPDATE SKIP LOCKED` every 200 ms).
+- **Owned data:** database `checkout` with `orders` (public `status` plus `payment_status`, `inventory_status`, `pending_action`, `deadline_at`, `refund_requested`), `idempotency_keys`, `outbox`, `inbox`.
+- **Produces:** `inventory.commands.v1` (confirm and release commands), `checkout.orders.v1` (`order.created|confirmed|failed|expired|refunded`).
+- **Consumes:** `inventory.events.v1` (`reservation.confirmed`, `reservation.confirm_failed`, `reservation.released`, `reservation.expired`), signed webhooks from payment-mock.
+- **Key components:**
+  - Idempotency store scoped by `(user_id, key)` with a request hash. The same key and body replay the stored response; the same key with a different body returns 422; a request still in progress returns 409 with `Retry-After: 1`.
+  - Order identity `order_id = uuid5(ORDER_NAMESPACE, reservation_id)`, so racing checkouts of one reservation converge on one order.
+  - Webhook handler: verifies the HMAC over the raw body with `hmac.compare_digest` and a 300 s timestamp window, normalizes several payload shapes, dedupes through the inbox and applies the saga decision in one transaction.
+  - Saga core `checkout.saga.decide`: a pure function from order state and event to new state, commands and events. Webhook, consumer and action runner all use it.
+  - Synchronous calls: inventory attach (800 ms timeout, circuit breaker) and payment intent creation (300 ms timeout; on failure the action runner retries).
+- **Invariants:** at most one intent creation and one refund per order; `CONFIRMED` only after both payment success and inventory confirmation; every status change is an edge of the order status graph.
+
+### Catalog_Service (`services/catalog`)
+
+- **Responsibility:** CQRS read model and `GET /api/stores/:storeId/products`, SSE stock stream `GET /api/stores/{storeId}/stream`, replay command.
+- **Processes:** `catalog-api` ×2, `catalog-projector` ×1 (`catalog.projector.main:run`, group `catalog-projector`). Replay runs as `python -m catalog.replay`.
+- **Owned data:** database `catalog` with `stores` (including `listing_version`), `products`, `store_products`. Redis `catalog:listing:{store}` (L2) and pub/sub channel `catalog:events:{store}`.
+- **Consumes:** `inventory.events.v1`, `inventory.catalog.v1`. Produces no Kafka events.
+- **Key components:**
+  - Listing path: L1 in-process cache (`L1_TTL_MS`) → L2 Redis → database with single-flight per store. Pre-encoded JSON bytes, weak ETag and 304 on `If-None-Match`.
+  - Projector: collapses snapshots per SKU to the highest version, upserts with a version guard, bumps `listing_version`, writes L2 with a compare-and-set script and publishes invalidations.
+  - Degradation: if Redis and the database both fail, serve the last L1 entry with `Warning: 110` and `"stale": true`; 503 only with no cached copy.
+  - Replay: rebuilds shadow tables from the earliest offsets and swaps them in one transaction while the live projector keeps running.
+- **Invariants:** the read model never goes backwards per SKU; duplicates and replays are harmless (version guard instead of an inbox).
+
+### Payment_Mock (`services/payment_mock`, package `payment-mock`)
+
+- **Responsibility:** mock payment provider: intents, cancel, refunds and delayed signed webhooks with fault injection.
+- **Processes:** `payment-mock` ×1 (API plus webhook delivery worker).
+- **Owned data:** database `payments` with `intents`, `refunds`, `webhook_deliveries`.
+- **Internal API (Service_Token, caller `checkout`):** `POST /v1/payment_intents`, `GET /v1/payment_intents/{id}`, `POST /v1/payment_intents/{id}/cancel`, `POST /v1/refunds`, `PUT /internal/admin/faults` (operator key).
+- **Behaviour:** the outcome is decided at intent creation (forced by `X-Mock-Payment-Outcome`, else `DECLINE_RATE`; `timeout` means no webhook). Webhooks are delivered after `WEBHOOK_MIN_DELAY_S`..`WEBHOOK_MAX_DELAY_S` and retried with backoff up to `WEBHOOK_MAX_ATTEMPTS`. `DROP_RATE`, `DUPLICATE_RATE` and `ERROR_RATE` inject faults.
+- **Invariants:** one intent per idempotency key; at most one refund per intent.
+
+### Notification_Worker and Restock_Advisor (`services/notifier`)
+
+- **Responsibility:** customer notifications from order and expiry events, `GET /api/notifications`, restock suggestions at `GET /api/stores/{storeId}/restock-suggestions`.
+- **Processes:** `notifier` ×1 (API and both consumers).
+- **Owned data:** database `notifier` with `notifications` (unique per `(user_id, source_event_id)`), `sku_velocity`, `inbox`.
+- **Consumes:** group `notifier` on `checkout.orders.v1` and `inventory.events.v1` (`reservation.expired`); group `restock` on `inventory.events.v1`.
+- **Behaviour:** notifications are recorded and delivery is logged (`notification.sent`) as a stand-in for SMS and push. The Restock_Advisor keeps an EWMA sales velocity per SKU (`VELOCITY_TAU_S`) and suggests `max(0, ceil(v·(LEAD_TIME_S + COVER_S) + SAFETY_STOCK − available))` for products projected to sell out within `LEAD_TIME_S`.
+
+### Ops_Copilot (`services/ops_copilot`, package `ops-copilot`)
+
+- **Responsibility:** `POST /api/ops/ask`, DLQ admin API (`GET /api/ops/dlq`, `POST /api/ops/dlq/replay`), MCP server at `/mcp`. All require the operator bearer `OPS_API_KEY`.
+- **Processes:** `ops-copilot` ×1.
+- **Owned data:** none. It reads Prometheus, Loki and the DLQ topics.
+- **Behaviour:** resolves clock times in `COPILOT_TZ`, runs a deterministic analyzer over the incident window (±5 min against a 30 min baseline) that ranks candidate causes with metric and log evidence, then asks an OpenAI-compatible LLM (`LLM_BASE_URL`, `LLM_MODEL`, default Gemini `gemini-flash-latest`) to write a cited answer. If the LLM fails, it returns the analyzer's findings with `llm_used=false`. The MCP server (official `mcp` SDK, streamable HTTP) exposes the same tools.
+
+## Cross-cutting concerns
+
+### Authentication and keys
+
+`scripts/gen_keys.py` (built) writes these files to `secrets/` (gitignored). Existing keys are kept on re-run; `--rotate` replaces them; `jwks.json` is always rebuilt from the private keys.
+
+| File | Content | Used by |
+|---|---|---|
+| `identity.pem` | Ed25519 private key, `kid` `blinkut-identity` | `inventory-api` only (dev issuer: eval setup and demo login) |
+| `service-<name>.pem` | One Ed25519 private key per service, `kid` = uv package name (`inventory`, `checkout`, `catalog`, `payment-mock`, `notifier`, `ops-copilot`) | the service itself, to sign Service_Tokens |
+| `jwks.json` | Public keys as OKP/Ed25519 JWKs with `kid`, `alg` `EdDSA`, `use` `sig` | every verifier |
+| `admission-pass.key` | Random HMAC secret (32 bytes, URL-safe base64) | inventory (Admission_Pass signing and verification) |
+
+Services read them from `SECRETS_DIR` (`/run/secrets` in containers). Compose is planned to mount each container only the files it needs.
+
+Planned token design:
+
+- **Access_Token:** EdDSA JWT with `iss` `blinkut-identity`, `aud` `blinkut-api`, `sub`, `name`, `iat`, `exp` (`ACCESS_TOKEN_TTL_S`, default 24 h). Verification allows `JWT_LEEWAY_S` (30 s) and caches verified claims in a bounded LRU until `exp`. In production an identity provider would hold this role.
+- **Service_Token:** EdDSA JWT with `iss` = calling service, `aud` = target service, `exp` +`SERVICE_TOKEN_TTL_S` (300 s), cached per audience and reused for `SERVICE_TOKEN_REUSE_S` (240 s). The receiver checks the signature against the caller's key in `jwks.json`, the allowed caller list and `aud`. Asymmetric keys mean verifiers cannot mint tokens.
+- **Admission_Pass:** `base64url(user|sku|exp).hmac_sha256`, valid for `ADMISSION_PASS_TTL_S` (120 s), verified without I/O.
+- **Webhook signature:** `X-Signature: t=<unix>,v1=<hex>` with HMAC-SHA256 over `"<t>.<raw body>"` using `WEBHOOK_SECRET`, tolerance `WEBHOOK_TOLERANCE_S` (300 s).
+- **Operator key:** bearer `OPS_API_KEY` for `/api/ops/*`, `/mcp` and admin endpoints.
+- Wrong owner on a resource returns 404, so existence does not leak.
+
+### Idempotency
+
+- Reserve: optional `Idempotency-Key`, deduplicated inside `reserve_batch` after the SKU lock (unique index on `(user_id, store_id, product_id, idempotency_key)`), and within one batch by sharing a future.
+- Checkout: mandatory `Idempotency-Key`, stored in `idempotency_keys` with the final response in the same transaction as the order insert. Order ids derive from reservation ids.
+- Payment_Mock: every intent, cancel and refund call carries an idempotency key (`order_id`, `intent:{order}`, `cancel:{order}`, `refund:{order}`).
+- Webhooks and consumers: dedupe through the `inbox` table (`(consumer, event_id)` primary key) inside the side-effect transaction. The catalog projector uses version guards instead.
+
+### Event delivery (outbox, relay, consumers)
+
+- Request handlers never publish to Kafka. They insert into the service's `outbox` table on the same connection and transaction as the state change. A ruff rule (TID251) bans importing `common.kafka.producer` and `confluent_kafka` in `api` packages.
+- The outbox relay holds a Postgres advisory lock (one leader per service), reads unpublished rows by id in batches of 1,000, publishes with an idempotent producer (`acks=all`, `linger.ms=2`, lz4), waits for every delivery report and only then deletes the rows. It polls every 20 ms when idle and loops at once when a batch was full. A crash republishes, and consumers dedupe.
+- The consumer runner stores offsets only after a handler's transaction commits, processes partitions concurrently and messages within a partition in order, and skips unwanted event types by header without parsing JSON. Infrastructure errors pause the partition and retry; handler errors retry 5 times, then the message goes to `<topic>.dlq` with `x-error`, `x-consumer`, `x-attempts` and `x-original-*` headers. Validation errors go to the DLQ at once.
+- Envelope: `id` (UUIDv7), `type`, `source`, `time`, `correlation_id`, `causation_id`, `aggregate_id`, `aggregate_version`, `schema_version`, `data`. Kafka headers: `event_type`, `event_id`, `correlation_id`, `traceparent`, `schema_version`, `has_order` (inventory events only). Every inventory event carries `stock: {total, available, held, confirmed, version, epoch}`.
+
+| Topic | Partitions | Key | Retention | Producer |
+|---|---|---|---|---|
+| `inventory.events.v1` | 24 | `store_id:product_id` | 30 days | inventory |
+| `inventory.catalog.v1` | 6 | `store:<id>` or `product:<id>` | compact + 30 days | inventory |
+| `inventory.commands.v1` | 24 | `store_id:product_id` | 7 days | checkout |
+| `checkout.orders.v1` | 12 | `order_id` | 30 days | checkout |
+| `<topic>.dlq` | 3 | original key | 30 days | consumers |
+
+### Spike protection and rate limits
+
+- GCRA rate limits in Redis (one Lua call) per user and per IP: `RATE_LIMIT_USER_*` 20/40, `RATE_LIMIT_IP_*` 5000/10000, `RATE_LIMIT_LOGIN_IP_*` 2/20 (rps/burst). If Redis fails, an in-process limiter takes over for 5 s.
+- Concurrency limit per replica on mutating routes (`MAX_IN_FLIGHT`, 512) → 429 `Retry-After: 1`.
+- Queue budget (`QUEUE_BUDGET_MS`, 150) for a database connection or batch slot → 429 on timeout, 503 on connection errors.
+- Circuit breaker on checkout → inventory (`BREAKER_*`) → 503 `DEPENDENCY_UNAVAILABLE`.
+- Waiting room for Flash_Products (`ADMISSION_RATE`, 50 per second).
+- All 429 responses carry `Retry-After`; rate-limit responses also carry `RateLimit-Policy` and `RateLimit`.
+
+### Errors
+
+Every error is an RFC 9457 problem details body `{type, title, status, detail, code, correlation_id}`. Middleware is pure ASGI, never `BaseHTTPMiddleware`.
+
+### Observability
+
+- **Logs:** structlog JSON lines (via orjson) to stdout with `timestamp`, `level`, `service`, `event`, `correlation_id`, `trace_id`, `span_id`. Middleware reads or creates `X-Correlation-ID` and `traceparent`; internal HTTP calls and outbox headers carry both. 2xx, 409 and 429 access logs are sampled at `ACCESS_LOG_SAMPLE` (0.05). Alloy ships logs to Loki with labels `service` and `level` only.
+- **Metrics:** prometheus-client on port 9000 per process, labeled with route templates, never raw paths. Business metrics include `reservations_total`, `reserve_batch_size`, `orders_total`, `oversell_count`, `outbox_backlog`, `consumer_lag`, `read_model_lag_seconds`, `dlq_depth`, `circuit_breaker_state` and `ratelimit_rejections_total`.
+- **Traces:** OpenTelemetry SDK with parent-based 10% sampling, exported over OTLP/HTTP to Alloy (port 4318), stored in Tempo and linked to logs by `trace_id`.
+- **Dashboards:** Grafana provisioned from `deploy/grafana/`, reachable at `/grafana/*`.
+- **Health:** `/healthz` checks only the event loop; `/readyz` checks the service's database and, for write paths, Redis.
+
+### Configuration
+
+All configuration comes from environment variables read by pydantic-settings. `.env.example` (built) lists every key with safe defaults, grouped by section: gateway, eval, auth and secrets, webhooks, Postgres, Redis and Redpanda, internal URLs, spike protection, inventory, checkout, Payment_Mock, catalog, notifier, Ops_Copilot, observability, Web_UI. `.env` and `secrets/` are gitignored. Key flags:
+
+| Key | Default | Effect |
+|---|---|---|
+| `EVAL_ENABLED` | `true` | Mounts `/api/eval/*`; the gateway returns 404 otherwise |
+| `WEBHOOK_SECRET`, `WEBHOOK_TOLERANCE_S` | `whsec_aiopen_r2_test`, 300 | Webhook HMAC secret and timestamp window |
+| `RESERVATION_TTL_S` | 120 | Lifetime of a `HELD` reservation |
+| `PAYMENT_WINDOW_S`, `RESERVATION_GRACE_S` | 600, 60 | Pending-payment lock and inventory safety margin |
+| `RESERVE_MAX_QTY` | 10 | Max `qty` per reserve request |
+| `QUEUE_BUDGET_MS`, `MAX_IN_FLIGHT` | 150, 512 | Load shedding |
+| `L1_TTL_MS` | 1000 | Catalog in-process cache freshness |
+| `DECLINE_RATE` | 0.0 (0.1 in our load and chaos runs) | Payment_Mock decline fraction |
+| `WEBHOOK_MIN_DELAY_S`, `WEBHOOK_MAX_DELAY_S`, `WEBHOOK_MAX_ATTEMPTS` | 0.5, 5, 8 | Payment_Mock webhook delivery |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Gemini OpenAI-compatible endpoint, empty, `gemini-flash-latest` | Ops_Copilot LLM |
+| `OPS_API_KEY` | empty | Operator bearer |
+| `PUBLIC_HOSTNAME`, `ACME_EMAIL`, `ALLOWED_ORIGINS` | `localhost`, empty, `http://localhost:3000` | TLS site and CORS |
+
+## Shared library `common` (`libs/common`)
+
+Package `common`, imported as `common`. It pins every runtime dependency exactly (`libs/common/pyproject.toml`); services depend only on `common`.
+
+| Module | Status | Content |
+|---|---|---|
+| `common.server` | built | `serve(target)`: runs Granian (ASGI, port 8000, loop `auto`, which picks uvloop on Linux) |
+| settings, logging, problem details, correlation middleware | planned | pydantic-settings base, structlog JSON, RFC 9457 handlers, pure ASGI middleware |
+| metrics, health, app factory | planned | RED middleware, `/healthz`, `/readyz`, `create_app(...)` |
+| `common.auth` | planned | Access_Token and Service_Token issue and verify, JWKS loading, FastAPI dependencies |
+| `common.events` | planned | `Envelope[T]`, `EVENT_REGISTRY` with topic and partition key per event type, event models |
+| Postgres, `OutboxWriter`, `Inbox` | planned | asyncpg pool with queue budget, transaction helper |
+| `common.kafka` | planned | producer, `OutboxRelay`, `ConsumerRunner` with DLQ |
+| `common.limits`, resilience | planned | GCRA limiter, concurrency limiter, circuit breaker, retry |
+| `common.dlq` | planned | DLQ list and replay, shared by CLI and Ops_Copilot |
+| webhooks, tracing | planned | signature helpers, OpenTelemetry setup |
+
+## Repository layout
+
+```text
+libs/common/                      shared library (src/common)                        built (skeleton)
+services/<name>/                  one uv package per service, src/ layout             built (skeleton)
+  src/<pkg>/api/main.py           FastAPI app + run() entrypoint                      built (empty apps)
+  src/<pkg>/worker|projector/     worker entrypoint                                   built (stub exits)
+  migrations/                     dbmate SQL per service database                     planned
+scripts/gen_keys.py               key and JWKS generation                             built
+scripts/export_contracts.py, smoke.py                                                 planned
+docker/python.Dockerfile          shared multi-stage image, ARG SERVICE               planned
+docker-compose*.yml               local, prod and chaos stacks                        planned
+deploy/                           caddy, postgres, grafana, host setup, helm chart    planned
+loadtest/, chaos/                 k6 scripts and chaos scripts with results           planned
+docs/                             exported OpenAPI, event schemas, AsyncAPI           planned
+web/                              Next.js Web_UI                                      planned
+pyproject.toml, uv.lock           uv workspace root, ruff, pyright, pytest config     built
+conftest.py                       Hypothesis profiles dev (100) and ci (300)          built
+.env.example                      every configuration key                             built
+AGENTS.md                         working rules for agents and contributors           built
+ARCHITECTURE.md                   this file                                           built
+README.md                         grader-facing guide                                 planned
+```
+
+Console entrypoints:
+
+| Package | Entrypoints |
+|---|---|
+| `inventory` | `inventory-api` (`inventory.api.main:run`), `inventory-worker` (`inventory.worker.main:run`) |
+| `checkout` | `checkout-api` (`checkout.api.main:run`), `checkout-worker` (`checkout.worker.main:run`) |
+| `catalog` | `catalog-api` (`catalog.api.main:run`), `catalog-projector` (`catalog.projector.main:run`) |
+| `payment-mock` (`payment_mock`) | `payment-mock` (`payment_mock.api.main:run`) |
+| `notifier` | `notifier` (`notifier.api.main:run`) |
+| `ops-copilot` (`ops_copilot`) | `ops-copilot` (`ops_copilot.api.main:run`) |
+
+## Key decisions and trade-offs
+
+Each entry gives the decision, the reason and the cost accepted.
+
+1. **Python 3.13, FastAPI, Granian with uvloop, orjson, asyncpg, no ORM.** User choice; the hot paths are I/O bound and Rust- or C-backed server, JSON and driver remove most interpreter overhead. Cost: Python CPU on the reserve path is the last bottleneck at 10x.
+2. **One process per container, scaled with Compose replicas.** Maps one to one to Kubernetes pods and avoids multiprocess metric workarounds. Cost: more containers to run.
+3. **Postgres 18 as the source of truth, one database and role per service on one server.** Durable, transactional outbox, row locks give linearizable per-SKU decisions. Cost: a single Postgres server is a shared failure point on the VM.
+4. **Per-SKU micro-batching plus one PL/pgSQL call per batch.** One row lock and one commit serve up to 256 reservations, which removes row-lock convoys on a hot SKU. Cost: stock logic lives partly in SQL.
+5. **Per-replica sold-out flag with 250 ms TTL.** 409 without I/O. Cost: a brief false 409 is possible, never an oversell.
+6. **Redpanda single broker, confluent-kafka asyncio client.** Kafka API with per-key order and replay, no JVM. Cost: replication factor 1 on one VM; production would use 3 brokers.
+7. **Custom polling outbox relay with advisory-lock leadership.** Debezium needs Kafka Connect on the JVM, and `LISTEN/NOTIFY` takes a global lock at commit. Cost: up to 20 ms extra event latency when idle.
+8. **Ed25519 JWTs with one key per service.** Verifiers cannot mint tokens, and each service has least privilege. Cost: key distribution through `secrets/`.
+9. **dbmate plain SQL migrations, one folder per database.** Explicit SQL, small binary, one-shot container.
+10. **Service identities use the uv package names, with hyphens (`payment-mock`, `ops-copilot`).** One name is used for the package, JWT `iss`, JWKS `kid` and key file (`service-payment-mock.pem`); Python import names use underscores (`payment_mock`, `ops_copilot`). (Task 1.2)
+11. **The shared library is named `common`** (package and import name), renamed from `blinkut-common` / `blinkut_common` to keep imports short. (Task 1.2)
+12. **`uvloop` carries the marker `sys_platform != 'win32'`.** uvloop does not support Windows; the marker lets the workspace sync on Windows dev machines. Granian's `auto` loop picks uvloop on Linux. (Task 1.2)
+13. **OpenTelemetry exports over OTLP/HTTP (`opentelemetry-exporter-otlp-proto-http`), not gRPC.** Avoids the large `grpcio` dependency; Alloy receives on port 4318. (Task 1.2)
+14. **Ruff TID251 bans `common.kafka.producer` and `confluent_kafka` in `**/api/**`.** Enforces "handlers write to the outbox, never publish" at lint time; the rule is ignored outside `api` packages. (Task 1.2)
+15. **`gen_keys.py` also generates the Admission_Pass HMAC secret (`admission-pass.key`).** All secrets come from one script and one directory; nothing secret lives in `.env.example`. Re-runs keep existing keys so tokens stay valid; `--rotate` replaces them. (Task 1.3)
+16. **Payment_Mock delivery settings use the `WEBHOOK_` prefix** (`WEBHOOK_MIN_DELAY_S`, `WEBHOOK_MAX_DELAY_S`, `WEBHOOK_MAX_ATTEMPTS`, `WEBHOOK_DELIVERY_TIMEOUT_S`), where the design text says `MIN_DELAY`, `MAX_DELAY`, `MAX_ATTEMPTS`. All services read one shared `.env`, so unprefixed names would be ambiguous. (Task 1.3)
+
+Known limits at 10x: hot-row commit latency on one SKU (next step: split stock into buckets), single Postgres and single broker, one outbox relay leader per service, and Python CPU on the reserve path.
+
+## Implementation status
+
+### Built
+
+| Task | What exists |
+|---|---|
+| 1.1 | Git repository on `main` with remote `origin`; `.gitignore` (scratch dirs, `.kiro/`, `.env`, `secrets/`, Python, Node, k6 and IDE artefacts); `.gitattributes` forcing LF for `*.sh`, `*.sql`, `*.lua`; `AGENTS.md`; this `ARCHITECTURE.md` |
+| 1.2 | uv workspace (`libs/*`, `services/*`) with exact runtime pins in `libs/common`; ruff (including TID251), pyright (strict on `libs/common/src`) and pytest config with markers `unit`, `property`, `integration`; Hypothesis profiles in `conftest.py`; package skeletons for `common` and all six services. Each API is an empty FastAPI app started by `common.server.serve` on port 8000; worker and projector entrypoints exit with "not implemented yet" |
+| 1.3 | `.env.example` with every configuration key; `scripts/gen_keys.py` generating the identity key, one Ed25519 key per service, `admission-pass.key` and `jwks.json` |
+
+No routes, database schemas, events, workers, containers or deployment exist yet.
+
+### Planned
+
+Everything else in this document, in task order:
+
+- Day 1: `common` foundations (settings, logging, errors, metrics, health, app factory, tokens, events, Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure and the shared Dockerfile; Inventory_Service; CI.
+- Day 2: Payment_Mock, Checkout_Service, Catalog_Service, Notification_Worker, local gateway routing.
+- Day 3: spike protection, observability stack, contract docs, k6 suite, production Compose, TLS gateway and first VM deployment.
+- Day 4: Ops_Copilot, DLQ tooling, festival seeding, Fulfilment_Router, Restock_Advisor, chaos suite, Helm chart, Web_UI, full deployment with load and chaos runs, README.
+- Day 5: grader dry run and final polish.
+
+## Change log
+
+One entry per completed task, newest last.
+
+- **1.1** (2026-12-22): Initialised the Git repository, ignore rules, `.gitattributes` and `AGENTS.md`. Follow-up: added this `ARCHITECTURE.md` and the rule that every task updates it.
+- **1.2** (2026-12-22): Created the uv workspace with `common` and six service packages, console entrypoints and empty FastAPI apps; pinned runtime dependencies; added the TID251 outbox rule, uvloop Windows marker and OTLP/HTTP exporter. Renamed the shared library from `blinkut-common` to `common`.
+- **1.3** (2026-12-22): Added `.env.example` with every configuration key and `scripts/gen_keys.py` for Ed25519 identity and service keys, the Admission_Pass HMAC secret and `jwks.json`. Webhook delivery settings use the `WEBHOOK_` prefix.

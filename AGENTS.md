@@ -1,5 +1,15 @@
 # AGENTS.md: Blinkut Flash Sale
 
+## Rule: keep ARCHITECTURE.md current (mandatory)
+
+After every completed task, update `ARCHITECTURE.md` in the same commit as the task's changes. A task is not done until this is in place:
+
+- **Implementation status:** move what the task built from planned to built.
+- **Affected sections and diagrams:** update service sections, cross-cutting concerns, key decisions and Mermaid diagrams to match what now exists.
+- **Change log:** add one short entry (task id, date, what changed architecturally).
+
+`ARCHITECTURE.md` must stand on its own: never link into `.kiro/`, and never describe design-only behaviour as built.
+
 ## Project overview
 
 Blinkut runs 500 dark stores and drops 50,000 units of 20 hot products at 20:00 on festival night. This repo rebuilds the flash-sale backend so it survives the spike with zero oversell, checkout that holds at 3,000+ requests per second, and app stock that lags the shelves by seconds.
@@ -26,6 +36,7 @@ The hackathon HTTP contract is fixed and must not change:
 - Always use Git for project work.
 - Treat `./temp/` as the user's scratchpad. Add `/temp/` to the project's `.gitignore` and exclude it from all searches, reads, and edits.
 - Keep the project's `AGENTS.md` current as the project changes.
+- Update `ARCHITECTURE.md` after every completed task, in the same commit (see the rule at the top).
 - Never run `git commit` or `git push` by default. The user reviews and commits by hand. `git pull` is allowed. If the task requires a commit or push, ask the user before starting code work.
 - When the user explicitly asks you to make commits along the way or maintain Git history, make a series of meaningful commits. That request authorizes commits. Get separate permission to push.
 - Keep commit messages under 15 words. Aim for 7 words or fewer.
@@ -97,7 +108,8 @@ loadtest/                         k6 scripts (smoke.js, hammer.js, flash.js), ru
 chaos/                            chaos scripts and results/
 docs/                             openapi/, events/*.schema.json, asyncapi.yaml
 web/                              Next.js Web_UI
-README.md, ARCHITECTURE.md        grader-facing docs
+ARCHITECTURE.md                   living architecture record: diagrams, services, decisions, status, change log (updated every task)
+README.md                         grader-facing guide
 pyproject.toml, uv.lock           uv workspace root (members libs/*, services/*), ruff, pyright, pytest config
 conftest.py                       Hypothesis profiles dev (100 examples, default) and ci (300 examples)
 ```
@@ -154,7 +166,7 @@ Planned commands. They become valid as the matching tasks land.
 - `scripts/gen_keys.py` writes to `secrets/`: `identity.pem` (Ed25519, inventory-api only), `service-<name>.pem` (one Ed25519 key per service), `admission-pass.key` (HMAC secret for Admission_Passes) and `jwks.json` (public OKP/Ed25519 keys with `kid`, `alg` `EdDSA`). Services read them from `SECRETS_DIR` (`/run/secrets` in containers); Compose mounts each container only the files it needs.
 - `.gitattributes` forces LF for `*.sh`, `*.sql` and `*.lua` so they run inside Linux containers.
 - Local k6 and chaos output goes to `loadtest/results/local/` and `chaos/results/local/` (gitignored). Deployment results in `loadtest/results/` and `chaos/results/` are committed.
-- Commits: the user authorizes commits per task in this project. One small commit per finished subtask, staged by name. Pushes to `origin` (`https://github.com/couldbeharshith/aiopen.git`, branch `main`) need explicit permission.
+- Commits: the user authorizes commits per task in this project. One small commit per finished subtask, staged by name, including its `ARCHITECTURE.md` update. Pushes to `origin` (`https://github.com/couldbeharshith/aiopen.git`, branch `main`) need explicit permission.
 
 ## Ports
 
@@ -230,16 +242,16 @@ Consumer groups: `inventory-commands`, checkout saga consumer, `catalog-projecto
 
 ## Day-by-day plan
 
-Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`.
+Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`. Every task, on every day, ends with an `ARCHITECTURE.md` update in the same commit.
 
 - **Day 1:** repo bootstrap (Git, uv workspace, `.env.example`, key generation); `common` foundations (settings, logging, problem details, metrics, health, app factory, tokens, event envelope and registry, Postgres helpers, outbox, inbox, relay, consumer runner); Compose infrastructure and shared Dockerfile; Inventory_Service (migrations, `reserve_batch`, transitions, SKU batcher, reserve, eval hooks, demo login, attach, command consumer, sweeper, Compose wiring, property and integration tests); CI pipeline. Checkpoint: tests pass, one SKU hammered locally with Oversell_Count 0.
 - **Day 2:** Payment_Mock (webhook signing, intents, refunds, delivery worker with faults); Checkout_Service (migrations, idempotency store, saga `decide`, checkout, webhook, order query, worker, saga integration tests); Catalog_Service (projector, listing with caching and ETag, SSE, replay); Notification_Worker; local gateway routing. Checkpoint: full flow in Compose ends `CONFIRMED`.
 - **Day 3:** spike protection (GCRA limiter, concurrency limiter, queue budget, waiting room); observability (tracing, business metrics, Prometheus, Loki, Tempo, Alloy, Grafana dashboard); contract documentation; k6 suite (smoke, hammer, festival); production Compose, TLS gateway and first VM deployment. Checkpoint: deployed stack passes smoke, k6 smoke passes with Oversell_Count 0.
-- **Day 4:** Ops_Copilot (Prometheus and Loki tools, time resolution, deterministic analyzer, LLM layer, `/api/ops/ask`, MCP); DLQ tooling; festival seeding, Fulfilment_Router and Restock_Advisor; chaos suite; Helm chart and CI job; Web_UI; full deployment, load and chaos runs against it, README.md and ARCHITECTURE.md. Checkpoint: everything deployed and documented.
+- **Day 4:** Ops_Copilot (Prometheus and Loki tools, time resolution, deterministic analyzer, LLM layer, `/api/ops/ask`, MCP); DLQ tooling; festival seeding, Fulfilment_Router and Restock_Advisor; chaos suite; Helm chart and CI job; Web_UI; full deployment, load and chaos runs against it, README.md and a full ARCHITECTURE.md review. Checkpoint: everything deployed and documented.
 - **Day 5:** grader dry run from a clean machine, small fixes only, final docs polish and AGENTS.md refresh. Final checkpoint: push and make the repository public.
 
 ## Status
 
 - Day 1 in progress.
-- Done: task 1 (repository bootstrap): 1.1 Git repository, `.gitignore`, `.gitattributes`, this file. 1.2 uv workspace, package skeletons and tool config. 1.3 `.env.example` and `scripts/gen_keys.py`.
+- Done: task 1 (repository bootstrap): 1.1 Git repository, `.gitignore`, `.gitattributes`, this file. 1.2 uv workspace, package skeletons and tool config. 1.3 `.env.example` and `scripts/gen_keys.py`. Follow-up to 1.1: `ARCHITECTURE.md` added; it now records status and a change log for every task.
 - Next: task 2 (`common` foundations), starting with 2.1 settings, logging, problem details and correlation middleware.
