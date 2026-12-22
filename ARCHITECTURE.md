@@ -386,6 +386,30 @@ Tokens (built in `common.auth`, task 2.3; no service uses them yet):
 | `checkout.orders.v1` | 12 | `order_id` | 30 days | checkout |
 | `<topic>.dlq` | 3 | original key | 30 days | consumers |
 
+Built in `common.events` (task 2.5). Nothing produces or consumes these events yet; the outbox, relay and consumer runner are planned.
+
+- `Envelope[T]` is a frozen Pydantic generic model with the fields above. `id` is a UUIDv7 (`new_event_id()`), `time` must be timezone-aware, and a validator rejects an envelope whose `type` differs from its payload model's event type. `to_bytes()` serializes with orjson; `decode_envelope(raw)` and `parse_envelope(dict)` look up `type` in the registry and validate against that model, raising `UnknownEventTypeError` (a `ValueError`) for unregistered types.
+- `make_envelope(data, source=..., ...)` takes the correlation id from the request context (or creates one), sets `aggregate_id` to the event's partition key unless given, and for inventory events defaults `aggregate_version` to the snapshot `version`. Other events must pass `aggregate_version`.
+- `envelope.topic`, `envelope.partition_key` and `envelope.kafka_headers()` come from the registry. The headers carry `event_type`, `event_id`, `correlation_id`, `schema_version`, `traceparent` (from the current trace context when bound) and, for inventory events only, `has_order` (`"1"` when the payload has an `order_id`).
+- `EVENT_REGISTRY` maps each of the 15 event types to an `EventSpec` (payload model, topic, `partition_key(data)`, `schema_version`, parametrized envelope model). `TOPICS` lists the four topics with partitions, retention and compaction; `dlq_topic(name)` gives `<name>.dlq`.
+- Payload models (frozen, money in integer paise, ids as UUIDs, store and product ids non-empty strings):
+
+| Event | Payload model | Fields besides `store_id`, `product_id` |
+|---|---|---|
+| `reservation.created` | `ReservationCreated` | `reservation_id`, `user_id`, `qty`, `expires_at`, `stock` |
+| `reservation.confirmed` | `ReservationConfirmed` | `reservation_id`, `order_id`, `user_id`, `qty`, `rereserved`, `stock` |
+| `reservation.released` | `ReservationReleased` | `reservation_id`, `order_id?`, `user_id`, `qty`, `reason`, `stock` |
+| `reservation.expired` | `ReservationExpired` | `reservation_id`, `order_id?`, `user_id`, `qty`, `stock` |
+| `reservation.confirm_failed` | `ReservationConfirmFailed` | `reservation_id`, `order_id`, `user_id`, `reason`, `stock` |
+| `stock.adjusted` | `StockAdjusted` | `reason` (`seed` or `restock`), `is_flash`, `stock` |
+| `store.upserted` | `StoreUpserted` | `name`, `lat`, `lon` (no `product_id`) |
+| `product.upserted` | `ProductUpserted` | `name`, `price_paise` (no `store_id`) |
+| `inventory.confirm_reservation` | `ConfirmReservation` | `reservation_id`, `order_id`, `allow_rereserve` |
+| `inventory.release_reservation` | `ReleaseReservation` | `reservation_id`, `order_id`, `reason` |
+| `order.created`, `.confirmed`, `.failed`, `.expired`, `.refunded` | `OrderCreated` … `OrderRefunded` | `order_id`, `user_id`, `reservation_id`, `qty`, `amount_paise`, `status`, `reason?` |
+
+`stock` is a `StockSnapshot` whose validator requires `available + held + confirmed = total`. `ORDER_NAMESPACE` and `order_id_for(reservation_id)` implement `order_id = uuid5(ORDER_NAMESPACE, reservation_id)`.
+
 ### Spike protection and rate limits
 
 - GCRA rate limits in Redis (one Lua call) per user and per IP: `RATE_LIMIT_USER_*` 20/40, `RATE_LIMIT_IP_*` 5000/10000, `RATE_LIMIT_LOGIN_IP_*` 2/20 (rps/burst). If Redis fails, an in-process limiter takes over for 5 s.
@@ -467,7 +491,7 @@ Package `common`, imported as `common`. It pins every runtime dependency exactly
 | `common.correlation` | built | `CorrelationMiddleware` (pure ASGI): correlation and trace context, `X-Correlation-ID`, sampled access logs, 500 `INTERNAL` for unhandled exceptions |
 | metrics, health, app factory | planned | RED middleware, `/healthz`, `/readyz`, `create_app(...)` |
 | `common.auth` | built | `AuthSettings`, `issue_access_token`, `verify_access_token`, `AccessTokenVerifier` (LRU of verified claims), `ServiceTokenSigner` (per-audience reuse), `ServiceTokenVerifier`, JWKS and key loaders, `install_auth`, `require_user` / `CurrentUser`, `require_service(...)` |
-| `common.events` | planned | `Envelope[T]`, `EVENT_REGISTRY` with topic and partition key per event type, event models |
+| `common.events` | built | `Envelope[T]`, `EVENT_REGISTRY` with topic and partition key per event type, payload models, `TOPICS`, `make_envelope`, `decode_envelope`, `order_id_for` |
 | Postgres, `OutboxWriter`, `Inbox` | planned | asyncpg pool with queue budget, transaction helper |
 | `common.kafka` | planned | producer, `OutboxRelay`, `ConsumerRunner` with DLQ |
 | `common.limits`, resilience | planned | GCRA limiter, concurrency limiter, circuit breaker, retry |
@@ -539,6 +563,9 @@ Each entry gives the decision, the reason and the cost accepted.
 23. **Token lifetimes are checked by `common.auth`, not PyJWT, against an injectable clock.** The LRU cache and the verifier then share one expiry rule (`now < exp + leeway`), and tests can issue and verify at fixed times. PyJWT still checks signature, algorithm, `iss`, `aud` and required claims. (Task 2.3)
 24. **Service_Token keys are selected by the JWT header `kid`, which must equal `iss`.** The allowed-caller check runs on the header before any signature work, so disallowed callers cost one base64 decode. Service_Tokens are not cached on the verifier side (about 120 µs each on the internal attach path). (Task 2.3)
 25. **Verifiers live on `app.state`, installed by `install_auth(app, ...)`.** Routers can declare `require_user` and `require_service(...)` at import time while keys load at startup. Cost: a missing `install_auth` surfaces as a 500 on the first authenticated request, not at import. (Task 2.3)
+26. **One registry (`common.events.EVENT_REGISTRY`) owns every event's topic, partition key, schema version and payload model.** Producers, consumers and the planned contract export (JSON Schemas, AsyncAPI) read the same models, so schemas cannot drift from the code. `aggregate_id` defaults to the partition key, so the inventory aggregate is the SKU (`store_id:product_id`), which commands also target. (Task 2.5)
+27. **Payload models ignore unknown fields but validate what they know** (positive `qty`, non-negative paise and counters, snapshot sum equal to `total`, aware timestamps, finite coordinates). Consumers tolerate added fields, and a corrupt snapshot fails validation and goes to the DLQ instead of reaching the read model. (Task 2.5)
+28. **`ORDER_NAMESPACE` is `uuid5(NAMESPACE_URL, "urn:blinkut:order")`, defined in `common.events`.** Every service derives the same order id from a reservation id. Changing it would change every order id, so it is fixed. (Task 2.5)
 
 Known limits at 10x: hot-row commit latency on one SKU (next step: split stock into buckets), single Postgres and single broker, one outbox relay leader per service, and Python CPU on the reserve path.
 
@@ -552,17 +579,18 @@ Known limits at 10x: hot-row commit latency on one SKU (next step: split stock i
 | 1.2 | uv workspace (`libs/*`, `services/*`) with exact runtime pins in `libs/common`; ruff (including TID251), pyright (strict on `libs/common/src`) and pytest config with markers `unit`, `property`, `integration`; Hypothesis profiles in `conftest.py`; package skeletons for `common` and all six services. Each API is an empty FastAPI app started by `common.server.serve` on port 8000; worker and projector entrypoints exit with "not implemented yet" |
 | 1.3 | `.env.example` with every configuration key; `scripts/gen_keys.py` generating the identity key, one Ed25519 key per service, `admission-pass.key` and `jwks.json` |
 | 2.1 | `common.settings` (`ServiceSettings` base), `common.logging` (structlog and stdlib JSON lines via orjson), `common.context` (Correlation_ID and W3C trace context in contextvars), `common.problems` (RFC 9457 handlers for `ProblemError`, HTTP errors and validation errors), `common.correlation` (`CorrelationMiddleware`: `X-Correlation-ID`, `traceparent`, sampled access logs, 500 `INTERNAL`). Library code only; no service installs them until the app factory (task 2.2) |
+| 2.5 | `common.events`: generic `Envelope[T]` with UUIDv7 ids, orjson encoding and registry-based decoding; `EVENT_REGISTRY` with topic, partition key and schema version for all 15 inventory, catalog, command and order event types; payload models with `StockSnapshot`; `TOPICS` and `dlq_topic`; `make_envelope` (correlation id from context), `kafka_headers()`; `ORDER_NAMESPACE` and `order_id_for`. Library code only; no service produces or consumes events yet |
 | 2.3 | `common.auth`: EdDSA Access_Token issue and verify with an LRU of verified claims, `ServiceTokenSigner` with per-audience reuse, `ServiceTokenVerifier` against `jwks.json`, key and JWKS loaders, `AuthSettings`, `install_auth`, `require_user` / `CurrentUser` and `require_service(...)` FastAPI dependencies answering 401 problem details. Library code only; no route uses it yet |
 
 | 3.2 | `docker/python.Dockerfile`: shared multi-stage image (`ARG SERVICE`, optional `ARG APP`), uv builder with `uv sync --frozen --no-dev --package`, non-editable install with compiled bytecode, `python:3.13-slim-bookworm` runtime as non-root UID 10001, `CMD` running the package's console script; `.dockerignore` |
 
-No routes, database schemas, events, workers, Compose stack or deployment exist yet. The image builds and starts the empty API apps under Granian.
+No routes, database schemas, event producers or consumers, workers, Compose stack or deployment exist yet. The image builds and starts the empty API apps under Granian.
 
 ### Planned
 
 Everything else in this document, in task order:
 
-- Day 1: rest of the `common` foundations (metrics, health, app factory, events, Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure; Inventory_Service; CI.
+- Day 1: rest of the `common` foundations (metrics, health, app factory, Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure; Inventory_Service; CI.
 - Day 2: Payment_Mock, Checkout_Service, Catalog_Service, Notification_Worker, local gateway routing.
 - Day 3: spike protection, observability stack, contract docs, k6 suite, production Compose, TLS gateway and first VM deployment.
 - Day 4: Ops_Copilot, DLQ tooling, festival seeding, Fulfilment_Router, Restock_Advisor, chaos suite, Helm chart, Web_UI, full deployment with load and chaos runs, README.
@@ -577,4 +605,5 @@ One entry per completed task, newest last.
 - **1.3** (2026-12-22): Added `.env.example` with every configuration key and `scripts/gen_keys.py` for Ed25519 identity and service keys, the Admission_Pass HMAC secret and `jwks.json`. Webhook delivery settings use the `WEBHOOK_` prefix.
 - **2.1** (2026-12-22): Added the first `common` modules: `ServiceSettings`, JSON logging for structlog and stdlib, request context (Correlation_ID, W3C trace context), RFC 9457 problem handlers with URN `type` values, and the pure ASGI `CorrelationMiddleware` that also turns unhandled exceptions into 500 `INTERNAL`.
 - **2.3** (2026-12-22): Added `common.auth`: Ed25519 Access_Tokens with an LRU of verified claims, per-audience Service_Tokens verified by caller `kid` against `jwks.json`, `AuthSettings`, key loaders and the `require_user` / `require_service` dependencies (401 problem details with `WWW-Authenticate`).
+- **2.5** (2026-12-22): Added `common.events`: the generic event envelope, payload models for all 15 event types, `EVENT_REGISTRY` with topic and partition key per type, the topic catalog in code and `ORDER_NAMESPACE`. Inventory events default their aggregate version to the stock snapshot version.
 - **3.2** (2026-12-22): Added the shared multi-stage `docker/python.Dockerfile` (uv 0.8.4 builder, non-editable install with compiled bytecode, slim non-root runtime, `SERVICE` and `APP` build args selecting the console script) and `.dockerignore`.

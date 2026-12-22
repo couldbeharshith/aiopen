@@ -260,4 +260,5 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 - Done: 2.1 `common.settings`, `common.logging`, `common.context`, `common.problems`, `common.correlation` (not yet wired into the service apps).
 - Done: 3.2 `docker/python.Dockerfile` (`--build-arg SERVICE=<uv package>`, optional `APP=<console script>`; default `<SERVICE>-api`, else `<SERVICE>`; workers override the command) and `.dockerignore`.
 - Done: 2.3 `common.auth` (Access_Token and Service_Token issue and verify, JWKS and key loaders, `require_user` / `require_service` dependencies; not yet used by any route).
+- Done: 2.5 `common.events` (`Envelope[T]`, `EVENT_REGISTRY`, payload models for all 15 event types, `TOPICS`, `make_envelope`, `decode_envelope`, `ORDER_NAMESPACE` / `order_id_for`; no producers or consumers yet).
 - Next: 2.2 metrics, health endpoints and the app factory (wires logging, `CorrelationMiddleware` and `install_problem_handlers`).
