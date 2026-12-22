@@ -387,7 +387,7 @@ Tokens (built in `common.auth`, task 2.3; no service uses them yet):
 | `checkout.orders.v1` | 12 | `order_id` | 30 days | checkout |
 | `<topic>.dlq` | 3 | original key | 30 days | consumers |
 
-Built in `common.events` (task 2.5). Nothing produces or consumes these events yet; the outbox, relay and consumer runner are planned.
+Built in `common.events` (task 2.5). Nothing produces or consumes these events yet; the outbox writer and relay are built (tasks 2.7, 2.8) but no service runs them, and the consumer runner is planned.
 
 - `Envelope[T]` is a frozen Pydantic generic model with the fields above. `id` is a UUIDv7 (`new_event_id()`), `time` must be timezone-aware, and a validator rejects an envelope whose `type` differs from its payload model's event type. `to_bytes()` serializes with orjson; `decode_envelope(raw)` and `parse_envelope(dict)` look up `type` in the registry and validate against that model, raising `UnknownEventTypeError` (a `ValueError`) for unregistered types.
 - `make_envelope(data, source=..., ...)` takes the correlation id from the request context (or creates one), sets `aggregate_id` to the event's partition key unless given, and for inventory events defaults `aggregate_version` to the snapshot `version`. Other events must pass `aggregate_version`.
@@ -434,6 +434,16 @@ CREATE TABLE inbox (
 
 - `OutboxWriter.add(conn, event, headers=None)` inserts one row on the caller's connection, so it commits or rolls back with the caller's transaction. It stores the registry's `topic`, the partition key as `key`, `event_type`, the envelope's JSON (`to_bytes()`) as `payload`, and `headers` = `kafka_headers()` (`event_type`, `event_id`, `correlation_id`, `schema_version`, `traceparent` from the current trace context, `has_order` for inventory events) with any extra `headers` merged over them. It takes any object with `type`, `topic`, `partition_key`, `to_bytes()` and `kafka_headers()` (the `OutboxEvent` protocol), which `Envelope` satisfies.
 - `Inbox.claim(conn, consumer, event_id)` runs `INSERT INTO inbox (consumer, event_id) VALUES ($1, $2) ON CONFLICT DO NOTHING` and returns `False` when that consumer already processed the event. Called inside the side-effect transaction, the claim commits or rolls back with the effect.
+
+Built in `common.kafka.producer` and `common.relay` (task 2.8). No worker runs the relay yet.
+
+- `AIOProducer(bootstrap_servers, client_id=...)` wraps the librdkafka `Producer` with `PRODUCER_CONFIG` (`enable.idempotence=true`, `acks=all`, `linger.ms=2`, `compression.type=lz4`, `max.in.flight=5`). `await produce(topic, value, key=..., headers=...)` enqueues one message (waiting while the local queue is full) and returns an asyncio future that resolves to the ack time or fails with `KafkaException`. A daemon thread polls delivery reports and settles the futures on the event loop. `close()` flushes for up to 5 s. `is_fatal(exc)` flags errors after which the producer must be recreated.
+- `KafkaSettings` (`common.kafka.settings`) adds `KAFKA_BOOTSTRAP_SERVERS` to `ServiceSettings`.
+- `OutboxRelay(service, database_url=..., bootstrap_servers=...)`, `await relay.run()` until cancelled:
+  - Opens a dedicated asyncpg connection (application name `<service>-outbox-relay`) and calls `pg_try_advisory_lock(key)`, where `key` is a signed 64-bit xxh64 of `outbox-relay:<service>`. Non-leaders retry every 2 s. The leader reads and deletes on that same connection, so a lost connection ends both the lock and publishing; the relay then reconnects and re-elects after 2 s.
+  - Loop: `SELECT id, topic, key, payload, headers, created_at FROM outbox ORDER BY id LIMIT 1000`, produce every row with its stored key and headers, await every delivery report, then `DELETE FROM outbox WHERE id = ANY($1)`. It sleeps 20 ms after an empty batch and loops at once otherwise.
+  - On a failed delivery it deletes only the acknowledged prefix (rows before the first failure, in id order), logs `outbox.publish_failed` and retries the rest with backoff from 100 ms doubling to 2 s, until Kafka acknowledges. A fatal producer error recreates the producer.
+  - Metrics, labelled `service`: `outbox_backlog` (rows in the batch when it was not full; `count(*)` at most once a second while batches are full; 0 when empty) and `outbox_publish_latency_seconds` (row `created_at`, the inserting transaction's start time, to the ack).
 
 ### Spike protection and rate limits
 
@@ -525,7 +535,9 @@ Package `common`, imported as `common`. It pins every runtime dependency exactly
 | `common.events` | built | `Envelope[T]`, `EVENT_REGISTRY` with topic and partition key per event type, payload models, `TOPICS`, `make_envelope`, `decode_envelope`, `order_id_for` |
 | `common.db` | built | `DatabaseSettings` (`DATABASE_URL`, `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `QUEUE_BUDGET_MS`); `Database.open(settings, application_name=...)` asyncpg pool with binary orjson codecs for `json` and `jsonb`; `acquire()` and `transaction()` with 429 shedding and 503 on connection loss; `ping()` for readiness; `is_connection_error(exc)` |
 | `common.outbox`, `common.inbox` | built | `OutboxWriter.add(conn, event, headers)`, `Inbox.claim(conn, consumer, event_id)`, `OUTBOX_DDL`, `INBOX_DDL` |
-| `common.kafka` | planned | producer, `OutboxRelay`, `ConsumerRunner` with DLQ |
+| `common.kafka.producer`, `common.kafka.settings` | built | `AIOProducer` (idempotent, `acks=all`, per-message delivery futures, headers), `PRODUCER_CONFIG`, `is_fatal`, `KafkaSettings` (`KAFKA_BOOTSTRAP_SERVERS`) |
+| `common.relay` | built | `OutboxRelay` (advisory-lock leader, publish then delete), `advisory_lock_key`, metrics `outbox_backlog` and `outbox_publish_latency_seconds` |
+| `common.kafka` consumer | planned | `ConsumerRunner` with DLQ |
 | `common.limits`, resilience | planned | GCRA limiter, concurrency limiter, circuit breaker, retry |
 | `common.dlq` | planned | DLQ list and replay, shared by CLI and Ops_Copilot |
 | webhooks, tracing | planned | signature helpers, OpenTelemetry setup |
@@ -618,6 +630,8 @@ Each entry gives the decision, the reason and the cost accepted.
 33. **Database shed and outage errors are `ProblemError` subclasses (`DatabaseOverloaded`, `DatabaseUnavailable`) raised by `common.db`.** Handlers need no error handling of their own, and workers can treat them as transient through `is_connection_error`. Connection loss covers asyncpg connection errors (class 08), server shutdown and overload codes (57P01, 57P02, 57P03, 53300), socket errors, and asyncpg client errors on a connection the server already dropped. Cost: the last case is reported as 503 rather than 500. (Task 2.7)
 34. **`json` and `jsonb` use binary orjson codecs, and `bytes` parameters count as already-encoded JSON.** The outbox stores `envelope.to_bytes()` without a second encode, and reads return Python objects. Postgres still validates the JSON and normalizes `jsonb` (key order, whitespace), so the stored payload is equivalent, not byte-identical, to the envelope bytes. (Task 2.7)
 35. **`asyncpg-stubs` (dev dependency, matched to asyncpg 0.32) types asyncpg** so `libs/common/src` stays clean under pyright strict mode. (Task 2.7)
+36. **`common.kafka.producer.AIOProducer` is our own asyncio wrapper over `confluent_kafka.Producer`, not the library's `confluent_kafka.aio.AIOProducer`.** In confluent-kafka 2.16 the library class raises `NotImplementedError` for message headers, and the outbox rows carry the headers consumers filter on. Cost: one extra thread per producer to poll delivery reports. (Task 2.8)
+37. **The relay reads and deletes outbox rows on the connection that holds the advisory lock.** Leadership and publishing end together when that connection drops, so a stale leader cannot keep deleting while another instance publishes. After a failed delivery only the acknowledged prefix is deleted, so rows behind the failure are resent in id order and consumers dedupe the copies. Cost: the relay does not use the service's pool. (Task 2.8)
 
 Known limits at 10x: hot-row commit latency on one SKU (next step: split stock into buckets), single Postgres and single broker, one outbox relay leader per service, and Python CPU on the reserve path.
 
@@ -637,6 +651,7 @@ Known limits at 10x: hot-row commit latency on one SKU (next step: split stock i
 | 2.3 | `common.auth`: EdDSA Access_Token issue and verify with an LRU of verified claims, `ServiceTokenSigner` with per-audience reuse, `ServiceTokenVerifier` against `jwks.json`, key and JWKS loaders, `AuthSettings`, `install_auth`, `require_user` / `CurrentUser` and `require_service(...)` FastAPI dependencies answering 401 problem details. Library code only; no route uses it yet |
 | 2.4 | Property 11 test for `common.auth` (`libs/common/tests/test_auth_properties.py`, marker `property`): Access_Token round trip, modified, expired, other-audience and foreign-key rejection, Service_Token audience, caller and lifetime checks. The eval-setup clause is covered when the eval endpoint lands |
 | 2.7 | `common.db` (asyncpg pool with orjson `json`/`jsonb` codecs, acquire bounded by `QUEUE_BUDGET_MS` → 429 `OVERLOADED`, connection loss → 503 `DATABASE_UNAVAILABLE`, transaction helper, `ping()`), `common.outbox` (`OutboxWriter`) and `common.inbox` (`Inbox`) with the `outbox` and `inbox` table DDL. Library code only; no service opens a database yet |
+| 2.8 | `common.kafka.producer` (`AIOProducer` with the idempotent `acks=all` lz4 config and per-message delivery futures), `common.kafka.settings` (`KafkaSettings`) and `common.relay` (`OutboxRelay`: advisory-lock leadership, batches of 1,000 in id order, delete after ack, acknowledged-prefix retry, `outbox_backlog` and `outbox_publish_latency_seconds`). Library code only; no worker runs the relay yet |
 
 | 3.2 | `docker/python.Dockerfile`: shared multi-stage image (`ARG SERVICE`, optional `ARG APP`), uv builder with `uv sync --frozen --no-dev --package`, non-editable install with compiled bytecode, `python:3.13-slim-bookworm` runtime as non-root UID 10001, `CMD` running the package's console script; `.dockerignore` |
 
@@ -646,7 +661,7 @@ No business routes, database schemas, event producers or consumers, workers, Com
 
 Everything else in this document, in task order:
 
-- Day 1: rest of the `common` foundations (relay, consumer runner); Compose infrastructure; Inventory_Service; CI.
+- Day 1: rest of the `common` foundations (consumer runner); Compose infrastructure; Inventory_Service; CI.
 - Day 2: Payment_Mock, Checkout_Service, Catalog_Service, Notification_Worker, local gateway routing.
 - Day 3: spike protection, observability stack, contract docs, k6 suite, production Compose, TLS gateway and first VM deployment.
 - Day 4: Ops_Copilot, DLQ tooling, festival seeding, Fulfilment_Router, Restock_Advisor, chaos suite, Helm chart, Web_UI, full deployment with load and chaos runs, README.
@@ -667,3 +682,4 @@ One entry per completed task, newest last.
 - **2.6** (2026-12-22): Added `libs/common/tests/test_events_property.py` (Property 15: envelope round trip and keying across all 15 event types). No changes to `common.events` were needed.
 - **2.7** (2026-12-22): Added `common.db` (asyncpg pool with binary orjson codecs, acquire bounded by `QUEUE_BUDGET_MS` that sheds with 429 `OVERLOADED`, connection loss mapped to 503 `DATABASE_UNAVAILABLE`, transaction helper, readiness ping), `OutboxWriter` and `Inbox`, and documented the `outbox` and `inbox` table shape every service migration must use. Added the `asyncpg-stubs` dev dependency.
 - **3.2** (2026-12-22): Added the shared multi-stage `docker/python.Dockerfile` (uv 0.8.4 builder, non-editable install with compiled bytecode, slim non-root runtime, `SERVICE` and `APP` build args selecting the console script) and `.dockerignore`.
+- **2.8** (2026-12-22): Added the Kafka producer (`common.kafka.producer.AIOProducer`, our own asyncio wrapper because the library's async producer rejects headers), `KafkaSettings` and the outbox relay (`common.relay.OutboxRelay`: advisory-lock leader reading and deleting on its lock connection, delete after ack, acknowledged-prefix retry, backlog and publish-latency metrics).
