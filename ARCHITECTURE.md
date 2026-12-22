@@ -431,6 +431,23 @@ All configuration comes from environment variables read by pydantic-settings. Ev
 | `OPS_API_KEY` | empty | Operator bearer |
 | `PUBLIC_HOSTNAME`, `ACME_EMAIL`, `ALLOWED_ORIGINS` | `localhost`, empty, `http://localhost:3000` | TLS site and CORS |
 
+### Container images
+
+Every Python process runs from one shared Dockerfile, `docker/python.Dockerfile` (built, task 3.2), built from the repository root:
+
+```text
+docker build -f docker/python.Dockerfile --build-arg SERVICE=inventory .
+```
+
+- **Build args:** `SERVICE` is the uv package name (`inventory`, `checkout`, `catalog`, `payment-mock`, `notifier`, `ops-copilot`) and is required. `APP` is the default console script; when empty it is `<SERVICE>-api` if that script exists, else `<SERVICE>`. The build fails if the script does not exist. The chosen script is linked as `run-service`, the image's `CMD`. Workers override the command (for example `inventory-worker`, `catalog-projector`).
+- **Stages:**
+  1. `manifests` keeps only the `pyproject.toml` files of the workspace members, so the dependency layer below is rebuilt only when a manifest changes.
+  2. `builder` (`ghcr.io/astral-sh/uv:0.8.4-python3.13-bookworm-slim`) runs `uv sync --frozen --no-dev --no-install-workspace --package $SERVICE` for third-party dependencies, then copies `libs/` and `services/` and runs `uv sync --frozen --no-dev --no-editable --package $SERVICE` to install `common` and the service as wheels. Bytecode is compiled (`UV_COMPILE_BYTECODE=1`) and the uv cache is a BuildKit cache mount.
+  3. `runtime` (`python:3.13-slim-bookworm`) copies only `/app/.venv` and runs as the non-root user `app` (UID and GID 10001).
+- **Runtime environment:** `PATH` includes `/app/.venv/bin`, `PYTHONUNBUFFERED=1`, `PYTHONDONTWRITEBYTECODE=1`, `SECRETS_DIR=/run/secrets`. Ports 8000 (HTTP) and 9000 (`/metrics`) are exposed. API scripts start Granian through `common.server.serve`.
+- **Size:** about 136 MB of virtual environment on top of the slim base for `inventory`; the largest packages are granian, uvloop, cryptography, asyncpg and librdkafka (bundled in confluent-kafka).
+- **`.dockerignore`** keeps `.git`, `.kiro/`, `temp/`, `agent_temp/`, `.env*`, `secrets/`, key files, virtual environments, Python and tool caches, `web/` build output and load and chaos results out of the build context. Keys are never baked into images; Compose will mount them.
+
 ## Shared library `common` (`libs/common`)
 
 Package `common`, imported as `common`. It pins every runtime dependency exactly (`libs/common/pyproject.toml`); services depend only on `common`.
@@ -462,7 +479,8 @@ services/<name>/                  one uv package per service, src/ layout       
   migrations/                     dbmate SQL per service database                     planned
 scripts/gen_keys.py               key and JWKS generation                             built
 scripts/export_contracts.py, smoke.py                                                 planned
-docker/python.Dockerfile          shared multi-stage image, ARG SERVICE               planned
+docker/python.Dockerfile          shared multi-stage image, ARG SERVICE (and APP)     built
+.dockerignore                     keeps secrets, .env, .kiro, venvs, caches out       built
 docker-compose*.yml               local, prod and chaos stacks                        planned
 deploy/                           caddy, postgres, grafana, host setup, helm chart    planned
 loadtest/, chaos/                 k6 scripts and chaos scripts with results           planned
@@ -511,6 +529,8 @@ Each entry gives the decision, the reason and the cost accepted.
 18. **Problem `type` values are URNs (`urn:blinkut:problem:<code>`).** They are stable identifiers without a documentation site to host them. Cost: they cannot be dereferenced. (Task 2.1)
 19. **Inbound `X-Correlation-ID` values are validated** (`[A-Za-z0-9._:-]`, at most 128 characters) and replaced by a new UUIDv7 otherwise, so clients cannot inject log content or oversized ids. (Task 2.1)
 20. **Middleware-created traces use flags `00` (not sampled).** Head sampling at 10% is decided by the OpenTelemetry setup in the tracing task; until then the ids only link log lines. (Task 2.1)
+21. **One image per service package, chosen at build time, with the process chosen by command.** `ARG SERVICE` selects the uv package; `ARG APP` (default `<SERVICE>-api`, else `<SERVICE>`) selects the default console script, checked at build time. API and worker of one package share an image and differ only in `command`. Workspace packages are installed non-editable, so the runtime stage contains only the virtual environment, not the source tree. Cost: one image build per package. (Task 3.2)
+22. **The uv builder image is pinned to the uv version that writes `uv.lock` (0.8.4).** Builds stay reproducible with `--frozen`; bump the tag together with local uv. (Task 3.2)
 
 Known limits at 10x: hot-row commit latency on one SKU (next step: split stock into buckets), single Postgres and single broker, one outbox relay leader per service, and Python CPU on the reserve path.
 
@@ -525,13 +545,15 @@ Known limits at 10x: hot-row commit latency on one SKU (next step: split stock i
 | 1.3 | `.env.example` with every configuration key; `scripts/gen_keys.py` generating the identity key, one Ed25519 key per service, `admission-pass.key` and `jwks.json` |
 | 2.1 | `common.settings` (`ServiceSettings` base), `common.logging` (structlog and stdlib JSON lines via orjson), `common.context` (Correlation_ID and W3C trace context in contextvars), `common.problems` (RFC 9457 handlers for `ProblemError`, HTTP errors and validation errors), `common.correlation` (`CorrelationMiddleware`: `X-Correlation-ID`, `traceparent`, sampled access logs, 500 `INTERNAL`). Library code only; no service installs them until the app factory (task 2.2) |
 
-No routes, database schemas, events, workers, containers or deployment exist yet.
+| 3.2 | `docker/python.Dockerfile`: shared multi-stage image (`ARG SERVICE`, optional `ARG APP`), uv builder with `uv sync --frozen --no-dev --package`, non-editable install with compiled bytecode, `python:3.13-slim-bookworm` runtime as non-root UID 10001, `CMD` running the package's console script; `.dockerignore` |
+
+No routes, database schemas, events, workers, Compose stack or deployment exist yet. The image builds and starts the empty API apps under Granian.
 
 ### Planned
 
 Everything else in this document, in task order:
 
-- Day 1: rest of the `common` foundations (metrics, health, app factory, tokens, events, Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure and the shared Dockerfile; Inventory_Service; CI.
+- Day 1: rest of the `common` foundations (metrics, health, app factory, tokens, events, Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure; Inventory_Service; CI.
 - Day 2: Payment_Mock, Checkout_Service, Catalog_Service, Notification_Worker, local gateway routing.
 - Day 3: spike protection, observability stack, contract docs, k6 suite, production Compose, TLS gateway and first VM deployment.
 - Day 4: Ops_Copilot, DLQ tooling, festival seeding, Fulfilment_Router, Restock_Advisor, chaos suite, Helm chart, Web_UI, full deployment with load and chaos runs, README.
@@ -545,3 +567,4 @@ One entry per completed task, newest last.
 - **1.2** (2026-12-22): Created the uv workspace with `common` and six service packages, console entrypoints and empty FastAPI apps; pinned runtime dependencies; added the TID251 outbox rule, uvloop Windows marker and OTLP/HTTP exporter. Renamed the shared library from `blinkut-common` to `common`.
 - **1.3** (2026-12-22): Added `.env.example` with every configuration key and `scripts/gen_keys.py` for Ed25519 identity and service keys, the Admission_Pass HMAC secret and `jwks.json`. Webhook delivery settings use the `WEBHOOK_` prefix.
 - **2.1** (2026-12-22): Added the first `common` modules: `ServiceSettings`, JSON logging for structlog and stdlib, request context (Correlation_ID, W3C trace context), RFC 9457 problem handlers with URN `type` values, and the pure ASGI `CorrelationMiddleware` that also turns unhandled exceptions into 500 `INTERNAL`.
+- **3.2** (2026-12-22): Added the shared multi-stage `docker/python.Dockerfile` (uv 0.8.4 builder, non-editable install with compiled bytecode, slim non-root runtime, `SERVICE` and `APP` build args selecting the console script) and `.dockerignore`.

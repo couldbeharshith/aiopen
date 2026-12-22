@@ -141,6 +141,7 @@ Planned commands. They become valid as the matching tasks land.
 | Test subsets | `uv run pytest -m unit`, `-m property`, `-m integration` (integration uses testcontainers and needs Docker) |
 | Hypothesis CI profile | `uv run pytest --hypothesis-profile=ci` (or `HYPOTHESIS_PROFILE=ci`) |
 | Run a service locally | `uv run inventory-api` (any entrypoint above; APIs listen on port 8000) |
+| Build one service image | `docker build -f docker/python.Dockerfile --build-arg SERVICE=inventory .` (run with `inventory-worker` as the command for the worker) |
 | Local stack | `docker compose up -d --wait` |
 | Production stack | `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait` |
 | Export contracts | `uv run scripts/export_contracts.py` |
@@ -256,4 +257,5 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 - Day 1 in progress.
 - Done: task 1 (repository bootstrap): 1.1 Git repository, `.gitignore`, `.gitattributes`, this file. 1.2 uv workspace, package skeletons and tool config. 1.3 `.env.example` and `scripts/gen_keys.py`. Follow-up to 1.1: `ARCHITECTURE.md` added; it now records status and a change log for every task.
 - Done: 2.1 `common.settings`, `common.logging`, `common.context`, `common.problems`, `common.correlation` (not yet wired into the service apps).
+- Done: 3.2 `docker/python.Dockerfile` (`--build-arg SERVICE=<uv package>`, optional `APP=<console script>`; default `<SERVICE>-api`, else `<SERVICE>`; workers override the command) and `.dockerignore`.
 - Next: 2.2 metrics, health endpoints and the app factory (wires logging, `CorrelationMiddleware` and `install_problem_handlers`).

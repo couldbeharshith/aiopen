@@ -1,0 +1,45 @@
+# VCS, scratch and local-only workspace
+.git/
+temp/
+agent_temp/
+.kiro/
+
+# Secrets and local config (mounted at runtime, never baked in)
+.env
+.env.*
+secrets/
+**/*.pem
+**/*.key
+
+# Python environments and caches
+.venv/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.hypothesis/
+**/.ruff_cache/
+**/.mypy_cache/
+**/.pyright/
+**/*.egg-info/
+**/build/
+**/dist/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Web_UI build output (deployed by Vercel)
+web/node_modules/
+web/.next/
+web/out/
+web/.vercel/
+
+# Load and chaos results
+loadtest/results/
+chaos/results/
+
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
