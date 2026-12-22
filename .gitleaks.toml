@@ -1,0 +1,9 @@
+title = "Blinkut gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Webhook test secret published in the hackathon brief"
+regexTarget = "match"
+regexes = ['''whsec_aiopen_r2_test''']

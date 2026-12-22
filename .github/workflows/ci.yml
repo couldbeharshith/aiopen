@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.8.4"
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+jobs:
+  lint:
+    name: Lint and type check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-python: true
+      - run: uv sync --locked
+      - run: uv run ruff check --output-format=github .
+      - run: uv run ruff format --check .
+      - run: uv run pyright
+
+  test:
+    name: Tests (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: unit and property
+            marker: not integration
+          - suite: integration
+            marker: integration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-python: true
+      - run: uv sync --locked
+      - name: pytest -m "${{ matrix.marker }}"
+        env:
+          MARKER: ${{ matrix.marker }}
+        run: uv run pytest -m "$MARKER" --hypothesis-profile=ci
+
+  images:
+    name: Image (${{ matrix.service }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: inventory
+            module: inventory
+            scripts: inventory-api inventory-worker
+          - service: checkout
+            module: checkout
+            scripts: checkout-api checkout-worker
+          - service: catalog
+            module: catalog
+            scripts: catalog-api catalog-projector
+          - service: payment-mock
+            module: payment_mock
+            scripts: payment-mock
+          - service: notifier
+            module: notifier
+            scripts: notifier
+          - service: ops-copilot
+            module: ops_copilot
+            scripts: ops-copilot
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/python.Dockerfile
+          build-args: SERVICE=${{ matrix.service }}
+          tags: blinkut/${{ matrix.service }}:ci
+          load: true
+          push: false
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+      - name: Check console scripts and imports
+        env:
+          IMAGE: blinkut/${{ matrix.service }}:ci
+          MODULE: ${{ matrix.module }}
+          SCRIPTS: ${{ matrix.scripts }}
+        run: |
+          docker run --rm -e SCRIPTS "$IMAGE" sh -euc \
+            'for script in $SCRIPTS run-service; do command -v "$script"; done'
+          docker run --rm "$IMAGE" python -c \
+            'import importlib, sys; importlib.import_module(sys.argv[1] + ".api.main")' "$MODULE"
+          docker image ls "$IMAGE" --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+
+  gitleaks:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          install_dir="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$install_dir"
+          curl -fsSL -o "$install_dir/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  $install_dir/$archive" | sha256sum --check --strict
+          tar -xzf "$install_dir/$archive" -C "$install_dir" gitleaks
+          echo "$install_dir" >> "$GITHUB_PATH"
+      - run: gitleaks git . --config .gitleaks.toml --redact --verbose --no-banner

@@ -109,6 +109,8 @@ loadtest/                         k6 scripts (smoke.js, hammer.js, flash.js), ru
 chaos/                            chaos scripts and results/
 docs/                             openapi/, events/*.schema.json, asyncapi.yaml
 web/                              Next.js Web_UI
+.github/workflows/ci.yml          CI: lint, pyright, pytest, image builds, gitleaks
+.gitleaks.toml                    gitleaks defaults plus the webhook test secret allowlist
 ARCHITECTURE.md                   living architecture record: diagrams, services, decisions, status, change log (updated every task)
 README.md                         grader-facing guide
 pyproject.toml, uv.lock           uv workspace root (members libs/*, services/*), ruff, pyright, pytest config
@@ -141,6 +143,8 @@ Planned commands. They become valid as the matching tasks land.
 | All tests | `uv run pytest` |
 | Test subsets | `uv run pytest -m unit`, `-m property`, `-m integration` (integration uses testcontainers and needs Docker) |
 | Hypothesis CI profile | `uv run pytest --hypothesis-profile=ci` (or `HYPOTHESIS_PROFILE=ci`) |
+| CI | `.github/workflows/ci.yml` on every push, PRs to `main` and manual dispatch: `uv sync --locked`, ruff, pyright, `pytest -m "not integration"` and `-m integration` with `--hypothesis-profile=ci`, image build per service, gitleaks. Actions are pinned to commit SHAs, uv to 0.8.4, gitleaks to 8.30.1 with its SHA-256; bump them deliberately |
+| Secret scan | `gitleaks git . --config .gitleaks.toml --redact` (gitleaks 8.30+; only `whsec_aiopen_r2_test` is allowlisted) |
 | Run a service locally | `uv run inventory-api` (any entrypoint above; APIs listen on port 8000) |
 | Build one service image | `docker build -f docker/python.Dockerfile --build-arg SERVICE=inventory .` (run with `inventory-worker` as the command for the worker) |
 | Local stack | `cp .env.example .env`, then `docker compose up -d --wait` (until task 4.9 wires services to the one-shots, `--wait` exits 1 after `migrate` and `topics-init` finish; use `up -d` and `docker compose ps -a`). Add `--profile operator` for redpanda-console. `docker compose down` keeps volumes; `-v` wipes them |
@@ -277,4 +281,5 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 - Done: 4.1 inventory migration (`services/inventory/migrations/20261223000000_create_inventory.sql`: tables, enum, checks, partial indexes, `outbox`, `inbox`) and the PL/pgSQL `inventory.reserve_batch` (outcomes `GRANTED`, `REPLAY`, `SOLD_OUT`, `LIMIT`; no rows for an unknown SKU); no Python code calls it yet.
 - Done: 4.2 reservation transition migration (`services/inventory/migrations/20261223000100_reservation_transitions.sql`): `inventory.attach_reservation` (outcomes `ATTACHED`, `ALREADY_ATTACHED`, `NOT_FOUND`, `NOT_ACTIVE`; no stock change, no event), `inventory.confirm_reservation` (`CONFIRMED`, `RERESERVED`, `CONFIRM_FAILED` with a reason, `ALREADY_CONFIRMED`, `NOT_FOUND`), `inventory.release_reservation` (`RELEASED`, `IGNORED`, `NOT_FOUND`), `inventory.expire_due(limit)` and the outbox helper `inventory.write_event`. Callers (attach endpoint, command consumer with `Inbox.claim`, sweeper loop) run them inside their own transaction; no Python code calls them yet.
 - Done: 4.3 `inventory.batcher.ReserveBatcher` (per-SKU lanes with one in-flight `inventory.reserve_batch` call, batches up to `RESERVE_BATCH_MAX_SIZE`, shared futures for duplicate idempotency keys, queue deadline → 429 `OVERLOADED`, call timeout `RESERVE_CALL_TIMEOUT_MS` → 503, sold-out flag refusing requests above the last seen `available`, short negative cache for unknown SKUs → `SkuNotFound` 404) and `inventory.settings.InventorySettings`. Not used by a route yet.
+- Done: 5 CI pipeline (`.github/workflows/ci.yml`: jobs `lint`, `test` (unit and property, integration), `images` (six services, build and smoke check, no push), `gitleaks`; `.gitleaks.toml`). Validated locally with actionlint and the same commands; not yet run on GitHub.
 - Next: 4.4 (reserve endpoint, using one `ReserveBatcher.from_settings(db, settings)` per process), then 4.5–4.9 and 5.

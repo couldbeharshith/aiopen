@@ -643,6 +643,21 @@ docker build -f docker/python.Dockerfile --build-arg SERVICE=inventory .
 - **Known gap until task 4.9:** `docker compose up -d --wait` exits with status 1 after the one-shot containers finish, because nothing depends on them yet. Compose accepts a finished one-shot only when another service waits for it with `service_completed_successfully`. Until then, use `docker compose up -d` and `docker compose ps -a`.
 - **Image sizes on disk:** `postgres:18.7` 676 MB, `redpanda` 574 MB, `console` 262 MB, `redis` 183 MB, `dbmate` 136 MB (as reported by Docker Desktop).
 
+### Continuous integration (task 5)
+
+`.github/workflows/ci.yml` runs on every push to any branch, on pull requests to `main` and on manual dispatch. A newer run on the same ref cancels the older one. The workflow token is read-only (`contents: read`), checkouts do not keep credentials, and every action is pinned to a release commit SHA. All jobs run on `ubuntu-24.04`, the VM's Ubuntu release.
+
+| Job | Steps |
+|---|---|
+| `lint` | `astral-sh/setup-uv` with uv 0.8.4 (the version that writes `uv.lock`), uv and Python caches on; `uv sync --locked` (fails if `uv.lock` is stale); `ruff check` with GitHub annotations; `ruff format --check`; `pyright` (strict on `libs/common/src`) |
+| `test` (matrix of two) | Same setup, then `pytest -m "not integration" --hypothesis-profile=ci` (unit and property tests, no Docker) and `pytest -m integration --hypothesis-profile=ci` (testcontainers against the runner's Docker). The `ci` profile runs 300 examples per property |
+| `images` (matrix of six) | Buildx builds `docker/python.Dockerfile` with `SERVICE` = `inventory`, `checkout`, `catalog`, `payment-mock`, `notifier`, `ops-copilot`, with a GitHub Actions layer cache per service, and loads it without pushing. A smoke step checks that every console script of the package and `run-service` exist and that `<package>.api.main` imports inside the image |
+| `gitleaks` | Full-history checkout, gitleaks 8.30.1 from the release tarball with a pinned SHA-256, `gitleaks git` over every commit with `.gitleaks.toml` and redacted output |
+
+`.gitleaks.toml` extends the default gitleaks rules with one allowlist entry: a finding whose matched text contains `whsec_aiopen_r2_test`, the webhook test secret published in the brief. Any other secret fails the scan. No job needs keys from `secrets/`; tests that use keys generate them in memory.
+
+Verified locally: actionlint 1.7.12 with shellcheck reports no issues; ruff, the format check and pyright pass; `pytest -m "not integration"` (8 tests, about 42 s, mostly Property 13) and `pytest -m integration` (Property 12, about 13 s) pass under the `ci` profile; all six images build and pass the smoke step (355 MB each); gitleaks finds nothing in the history with the config, and a probe rule confirmed that the allowlist suppresses only the published secret.
+
 ## Shared library `common` (`libs/common`)
 
 Package `common`, imported as `common`. It pins every runtime dependency exactly (`libs/common/pyproject.toml`); services depend only on `common`.
@@ -705,6 +720,8 @@ web/                              Next.js Web_UI                                
 pyproject.toml, uv.lock           uv workspace root, ruff, pyright, pytest config     built
 conftest.py                       Hypothesis profiles dev (100) and ci (300)          built
 .env.example                      every configuration key                             built
+.github/workflows/ci.yml          lint, type check, tests, image builds, gitleaks     built
+.gitleaks.toml                    gitleaks defaults plus the webhook test secret      built
 AGENTS.md                         working rules for agents and contributors           built
 ARCHITECTURE.md                   this file                                           built
 README.md                         grader-facing guide                                 planned
@@ -782,6 +799,9 @@ Each entry gives the decision, the reason and the cost accepted.
 55. **Unknown SKUs are cached negatively for the sold-out flag's TTL, with no positive cache.** `reserve_batch` already tells an unknown SKU (no rows) from a refusal, so only repeated requests for unknown SKUs need the cache. The short lifetime means a SKU created by eval setup on another replica becomes reservable within 250 ms. (Task 4.3)
 56. **A reserve request leaves the queue at its deadline, but once sent it waits for its result.** Abandoning a sent request could commit a reservation nobody receives. Its wait is bounded by `RESERVE_CALL_TIMEOUT_MS` instead, a new setting not in the design: without it, one stuck call would block the SKU's lane on that replica. Cost: after a timeout the batch answers 503 even if its grants committed; those holds expire with their TTL. (Task 4.3)
 57. **The batch call runs in autocommit, not in `Database.transaction()`.** `reserve_batch` is one statement, so its implicit transaction is atomic and the batch costs one round trip instead of three (`BEGIN`, call, `COMMIT`). (Task 4.3)
+58. **CI runs the gitleaks CLI from its release tarball (checksum pinned), not `gitleaks/gitleaks-action`.** The CLI is MIT licensed, while the action has its own end-user licence that requires a key for organization repositories. Cost: the version and checksum are bumped by hand. (Task 5)
+59. **CI pins actions to commit SHAs and uv to 0.8.4.** A moved tag cannot change what runs, and CI resolves dependencies with the same uv as local development and the image builder. Cost: updates are manual edits. (Task 5)
+60. **Every CI run uses the Hypothesis `ci` profile (300 examples).** The whole suite takes about a minute under it, so there is no need to keep 300 examples for scheduled runs only. (Task 5)
 
 Known limits at 10x: hot-row commit latency on one SKU (next step: split stock into buckets), single Postgres and single broker, one outbox relay leader per service, and Python CPU on the reserve path.
 
@@ -810,14 +830,15 @@ Known limits at 10x: hot-row commit latency on one SKU (next step: split stock i
 | 4.3 | `inventory.batcher.ReserveBatcher`: one lane and drain task per SKU with at most one `inventory.reserve_batch` call in flight, batches up to `RESERVE_BATCH_MAX_SIZE`, shared futures for duplicate idempotency keys, queue deadline → 429 `OVERLOADED`, call timeout → 503, sold-out flag (`SOLD_OUT_FLAG_TTL_MS`, refuses requests above the last seen `available`), negative cache for unknown SKUs → 404 `NOT_FOUND`; `inventory.settings.InventorySettings`; `RESERVE_CALL_TIMEOUT_MS` in `.env.example`. Library code only; no route uses it yet |
 | 2.10 | Property 13 test for `common.kafka.consumer` (`libs/common/tests/test_consumer_ordering_property.py`, marker `property`): brokerless fakes for the consumer and DLQ producer; per-partition handler order, retries and dead-lettering in offset order, and offsets stored only after earlier messages finished |
 | 2.11 | Property 12 test for `common.inbox` (`libs/common/tests/test_inbox_property.py`, markers `property` and `integration`): duplicate, rolled-back and concurrent deliveries against Postgres 18.7 in testcontainers apply each event once per consumer. Dev dependency `testcontainers` |
+| 5 | GitHub Actions workflow `.github/workflows/ci.yml`: `lint` (`uv sync --locked` with cache, ruff check, ruff format check, pyright), `test` (pytest without and with the `integration` marker under the Hypothesis `ci` profile, testcontainers on the runner's Docker), `images` (Buildx build and smoke check of all six service images with a per-service layer cache, no push), `gitleaks` (full history, checksum-pinned CLI); `.gitleaks.toml` allowing only the published webhook test secret. Not yet run on GitHub (nothing is pushed) |
 
-Only the inventory database schema, `inventory.reserve_batch` and the reservation transition functions exist on the database side; the SKU batcher is the only Python code that calls the inventory database. No business routes, event producers or consumers, workers or deployment exist yet. The image builds and starts the API apps under Granian with health endpoints and `/metrics` on port 9000. The Compose stack runs only the data stores and the one-shot setup containers; no application service is wired into it.
+Only the inventory database schema, `inventory.reserve_batch` and the reservation transition functions exist on the database side; the SKU batcher is the only Python code that calls the inventory database. No business routes, event producers or consumers, workers or deployment exist yet. The image builds and starts the API apps under Granian with health endpoints and `/metrics` on port 9000. The Compose stack runs only the data stores and the one-shot setup containers; no application service is wired into it. The CI workflow exists but has not run on GitHub yet.
 
 ### Planned
 
 Everything else in this document, in task order:
 
-- Day 1: Inventory_Service; CI.
+- Day 1: Inventory_Service (reserve endpoint, eval hooks, demo login, attach, command consumer, sweeper, Compose wiring and tests).
 - Day 2: Payment_Mock, Checkout_Service, Catalog_Service, Notification_Worker, local gateway routing.
 - Day 3: spike protection, observability stack, contract docs, k6 suite, production Compose, TLS gateway and first VM deployment.
 - Day 4: Ops_Copilot, DLQ tooling, festival seeding, Fulfilment_Router, Restock_Advisor, chaos suite, Helm chart, Web_UI, full deployment with load and chaos runs, README.
@@ -846,3 +867,4 @@ One entry per completed task, newest last.
 - **2.10** (2026-12-23): Added `libs/common/tests/test_consumer_ordering_property.py` (Property 13: per-partition ordering and offset storage in the consumer runner, with brokerless fakes and injected failures). No changes to `common.kafka.consumer` were needed.
 - **4.2** (2026-12-23): Added the reservation transition migration: PL/pgSQL attach (conditional, no stock or event), confirm with the transition table and re-reserve (per-user limit applied), release, and the expiry sweep (`SKIP LOCKED` reservations, sorted SKU updates, one version bump per SKU), plus `inventory.write_event` writing `reservation.confirmed|confirm_failed|released|expired` outbox rows with snapshot and `has_order`. Lock order is reservation then SKU everywhere.
 - **4.3** (2026-12-23): Added the SKU batcher `inventory.batcher.ReserveBatcher` (per-SKU lanes with one in-flight `reserve_batch` call, batches up to 256, shared futures for duplicate idempotency keys, queue-budget 429, call-timeout 503), the per-instance sold-out flag that refuses requests above the last seen `available`, a short negative cache for unknown SKUs (404), and `InventorySettings` with the new `RESERVE_CALL_TIMEOUT_MS`.
+- **5** (2026-12-23): Added the GitHub Actions CI pipeline (lint and type check, unit and property tests, testcontainers integration tests, Buildx builds with a smoke check of all six images, gitleaks over the full history) with SHA-pinned actions and uv 0.8.4, and `.gitleaks.toml` allowing only the published webhook test secret.
