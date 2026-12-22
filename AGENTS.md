@@ -152,7 +152,8 @@ Planned commands. They become valid as the matching tasks land.
 
 ## Conventions
 
-- Error responses are RFC 9457 problem details: `{type, title, status, detail, code, correlation_id}`.
+- Error responses are RFC 9457 problem details: `{type, title, status, detail, code, correlation_id}`, `type` = `urn:blinkut:problem:<code-kebab>`. Raise `common.problems.ProblemError(status, code, detail)` from handlers; validation errors add an `errors` list.
+- Service settings subclass `common.settings.ServiceSettings`. Log through `common.logging.get_logger()`; event names are dotted (`http.request`).
 - Middleware is pure ASGI, never `BaseHTTPMiddleware`.
 - Request handlers never publish to Kafka. Events go to the service's `outbox` table in the same transaction as the state change. A ruff banned-import rule (TID251 on `common.kafka.producer` and `confluent_kafka`, ignored outside `**/api/**`) enforces this in `api` packages.
 - Consumers dedupe through the `inbox` table (or version guards in the catalog projector) inside the side-effect transaction, and store offsets only after commit.
@@ -254,4 +255,5 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 
 - Day 1 in progress.
 - Done: task 1 (repository bootstrap): 1.1 Git repository, `.gitignore`, `.gitattributes`, this file. 1.2 uv workspace, package skeletons and tool config. 1.3 `.env.example` and `scripts/gen_keys.py`. Follow-up to 1.1: `ARCHITECTURE.md` added; it now records status and a change log for every task.
-- Next: task 2 (`common` foundations), starting with 2.1 settings, logging, problem details and correlation middleware.
+- Done: 2.1 `common.settings`, `common.logging`, `common.context`, `common.problems`, `common.correlation` (not yet wired into the service apps).
+- Next: 2.2 metrics, health endpoints and the app factory (wires logging, `CorrelationMiddleware` and `install_problem_handlers`).

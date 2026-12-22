@@ -392,11 +392,21 @@ Planned token design:
 
 ### Errors
 
-Every error is an RFC 9457 problem details body `{type, title, status, detail, code, correlation_id}`. Middleware is pure ASGI, never `BaseHTTPMiddleware`.
+Every error is an RFC 9457 problem details body `{type, title, status, detail, code, correlation_id}` with media type `application/problem+json`. Middleware is pure ASGI, never `BaseHTTPMiddleware`.
+
+Built in `common.problems` and `common.correlation` (task 2.1):
+
+- `type` is `urn:blinkut:problem:<code in kebab case>` (for example `urn:blinkut:problem:sold-out`); `title` defaults to the HTTP status phrase; `correlation_id` is the request's Correlation_ID.
+- Application code raises `ProblemError(status, code, detail, headers=...)`. HTTP errors from routing and `HTTPException` keep their status and headers (for example `Allow` on 405) and get a code from the status: `UNAUTHENTICATED` for 401, `VALIDATION_FAILED` for 422, `INTERNAL` for 500, otherwise the status name (`NOT_FOUND`, `METHOD_NOT_ALLOWED`).
+- Request validation errors return 422 `VALIDATION_FAILED` with an `errors` extension member listing `{loc, msg, type}` per field. Input values are never echoed back.
+- Unhandled exceptions are caught by `CorrelationMiddleware`, logged with the stack trace as `request.unhandled_exception`, and answered with 500 `INTERNAL`. The middleware still has the request context at that point, so the body and the `X-Correlation-ID` header carry the right id.
 
 ### Observability
 
 - **Logs:** structlog JSON lines (via orjson) to stdout with `timestamp`, `level`, `service`, `event`, `correlation_id`, `trace_id`, `span_id`. Middleware reads or creates `X-Correlation-ID` and `traceparent`; internal HTTP calls and outbox headers carry both. 2xx, 409 and 429 access logs are sampled at `ACCESS_LOG_SAMPLE` (0.05). Alloy ships logs to Loki with labels `service` and `level` only.
+  - Built (task 2.1): `common.logging.configure_logging(service, level)` renders structlog and stdlib records through the same processors, so every line is one JSON object; the three correlation fields are always present (`null` outside a request). It also redirects Granian's `_granian` and `granian.access` loggers to this handler in the process that calls it. Named loggers add `logger_name`. Unhandled exceptions add an `exception` field with the formatted traceback. The services do not call it or install the middleware yet; the app factory (task 2.2) will wire both.
+  - Built (task 2.1): `CorrelationMiddleware` accepts an inbound `X-Correlation-ID` only if it matches `[A-Za-z0-9._:-]{1,128}` (otherwise it generates a UUIDv7), parses a W3C `traceparent` (keeping trace id and flags, with a new span id for this hop) or creates a new trace with flags `00`, binds the ids to contextvars (`common.context`) and structlog, and returns `X-Correlation-ID` on every response. Each request writes one `http.request` access log with `method`, `path`, route template `route`, `status` and `duration_ms`: 5xx at `error`, other 4xx (except 409 and 429) at `warning`, all of them unsampled.
+  - Planned: httpx hooks, outbox headers and consumer context restore (they read `common.context`), and the Alloy and Loki pipeline.
 - **Metrics:** prometheus-client on port 9000 per process, labeled with route templates, never raw paths. Business metrics include `reservations_total`, `reserve_batch_size`, `orders_total`, `oversell_count`, `outbox_backlog`, `consumer_lag`, `read_model_lag_seconds`, `dlq_depth`, `circuit_breaker_state` and `ratelimit_rejections_total`.
 - **Traces:** OpenTelemetry SDK with parent-based 10% sampling, exported over OTLP/HTTP to Alloy (port 4318), stored in Tempo and linked to logs by `trace_id`.
 - **Dashboards:** Grafana provisioned from `deploy/grafana/`, reachable at `/grafana/*`.
@@ -404,7 +414,7 @@ Every error is an RFC 9457 problem details body `{type, title, status, detail, c
 
 ### Configuration
 
-All configuration comes from environment variables read by pydantic-settings. `.env.example` (built) lists every key with safe defaults, grouped by section: gateway, eval, auth and secrets, webhooks, Postgres, Redis and Redpanda, internal URLs, spike protection, inventory, checkout, Payment_Mock, catalog, notifier, Ops_Copilot, observability, Web_UI. `.env` and `secrets/` are gitignored. Key flags:
+All configuration comes from environment variables read by pydantic-settings. Every service's settings class extends `common.settings.ServiceSettings` (built, task 2.1), which reads the environment and an optional `.env` in the working directory, ignores keys it does not declare (all services share one `.env`), is immutable, and defines the shared `LOG_LEVEL` and `ACCESS_LOG_SAMPLE`. `.env.example` (built) lists every key with safe defaults, grouped by section: gateway, eval, auth and secrets, webhooks, Postgres, Redis and Redpanda, internal URLs, spike protection, inventory, checkout, Payment_Mock, catalog, notifier, Ops_Copilot, observability, Web_UI. `.env` and `secrets/` are gitignored. Key flags:
 
 | Key | Default | Effect |
 |---|---|---|
@@ -428,7 +438,11 @@ Package `common`, imported as `common`. It pins every runtime dependency exactly
 | Module | Status | Content |
 |---|---|---|
 | `common.server` | built | `serve(target)`: runs Granian (ASGI, port 8000, loop `auto`, which picks uvloop on Linux) |
-| settings, logging, problem details, correlation middleware | planned | pydantic-settings base, structlog JSON, RFC 9457 handlers, pure ASGI middleware |
+| `common.settings` | built | `ServiceSettings` pydantic-settings base with `log_level` and `access_log_sample` |
+| `common.logging` | built | `configure_logging(service, level)` (structlog and stdlib as orjson JSON lines), `get_logger(name)` |
+| `common.context` | built | Correlation_ID and `TraceContext` contextvars, `parse_traceparent`, `bound_request_context(...)` |
+| `common.problems` | built | `ProblemError`, `problem_response(...)`, `install_problem_handlers(app)` for RFC 9457 bodies |
+| `common.correlation` | built | `CorrelationMiddleware` (pure ASGI): correlation and trace context, `X-Correlation-ID`, sampled access logs, 500 `INTERNAL` for unhandled exceptions |
 | metrics, health, app factory | planned | RED middleware, `/healthz`, `/readyz`, `create_app(...)` |
 | `common.auth` | planned | Access_Token and Service_Token issue and verify, JWKS loading, FastAPI dependencies |
 | `common.events` | planned | `Envelope[T]`, `EVENT_REGISTRY` with topic and partition key per event type, event models |
@@ -441,7 +455,7 @@ Package `common`, imported as `common`. It pins every runtime dependency exactly
 ## Repository layout
 
 ```text
-libs/common/                      shared library (src/common)                        built (skeleton)
+libs/common/                      shared library (src/common)                        built (partial)
 services/<name>/                  one uv package per service, src/ layout             built (skeleton)
   src/<pkg>/api/main.py           FastAPI app + run() entrypoint                      built (empty apps)
   src/<pkg>/worker|projector/     worker entrypoint                                   built (stub exits)
@@ -493,6 +507,10 @@ Each entry gives the decision, the reason and the cost accepted.
 14. **Ruff TID251 bans `common.kafka.producer` and `confluent_kafka` in `**/api/**`.** Enforces "handlers write to the outbox, never publish" at lint time; the rule is ignored outside `api` packages. (Task 1.2)
 15. **`gen_keys.py` also generates the Admission_Pass HMAC secret (`admission-pass.key`).** All secrets come from one script and one directory; nothing secret lives in `.env.example`. Re-runs keep existing keys so tokens stay valid; `--rotate` replaces them. (Task 1.3)
 16. **Payment_Mock delivery settings use the `WEBHOOK_` prefix** (`WEBHOOK_MIN_DELAY_S`, `WEBHOOK_MAX_DELAY_S`, `WEBHOOK_MAX_ATTEMPTS`, `WEBHOOK_DELIVERY_TIMEOUT_S`), where the design text says `MIN_DELAY`, `MAX_DELAY`, `MAX_ATTEMPTS`. All services read one shared `.env`, so unprefixed names would be ambiguous. (Task 1.3)
+17. **Unhandled exceptions become problem details inside `CorrelationMiddleware`, not in a Starlette `Exception` handler.** Starlette runs `Exception` handlers in its outermost middleware, outside ours, where the request context is already gone and the response would miss `X-Correlation-ID`. Cost: the middleware must be installed for the 500 body to be a problem document. (Task 2.1)
+18. **Problem `type` values are URNs (`urn:blinkut:problem:<code>`).** They are stable identifiers without a documentation site to host them. Cost: they cannot be dereferenced. (Task 2.1)
+19. **Inbound `X-Correlation-ID` values are validated** (`[A-Za-z0-9._:-]`, at most 128 characters) and replaced by a new UUIDv7 otherwise, so clients cannot inject log content or oversized ids. (Task 2.1)
+20. **Middleware-created traces use flags `00` (not sampled).** Head sampling at 10% is decided by the OpenTelemetry setup in the tracing task; until then the ids only link log lines. (Task 2.1)
 
 Known limits at 10x: hot-row commit latency on one SKU (next step: split stock into buckets), single Postgres and single broker, one outbox relay leader per service, and Python CPU on the reserve path.
 
@@ -505,6 +523,7 @@ Known limits at 10x: hot-row commit latency on one SKU (next step: split stock i
 | 1.1 | Git repository on `main` with remote `origin`; `.gitignore` (scratch dirs, `.kiro/`, `.env`, `secrets/`, Python, Node, k6 and IDE artefacts); `.gitattributes` forcing LF for `*.sh`, `*.sql`, `*.lua`; `AGENTS.md`; this `ARCHITECTURE.md` |
 | 1.2 | uv workspace (`libs/*`, `services/*`) with exact runtime pins in `libs/common`; ruff (including TID251), pyright (strict on `libs/common/src`) and pytest config with markers `unit`, `property`, `integration`; Hypothesis profiles in `conftest.py`; package skeletons for `common` and all six services. Each API is an empty FastAPI app started by `common.server.serve` on port 8000; worker and projector entrypoints exit with "not implemented yet" |
 | 1.3 | `.env.example` with every configuration key; `scripts/gen_keys.py` generating the identity key, one Ed25519 key per service, `admission-pass.key` and `jwks.json` |
+| 2.1 | `common.settings` (`ServiceSettings` base), `common.logging` (structlog and stdlib JSON lines via orjson), `common.context` (Correlation_ID and W3C trace context in contextvars), `common.problems` (RFC 9457 handlers for `ProblemError`, HTTP errors and validation errors), `common.correlation` (`CorrelationMiddleware`: `X-Correlation-ID`, `traceparent`, sampled access logs, 500 `INTERNAL`). Library code only; no service installs them until the app factory (task 2.2) |
 
 No routes, database schemas, events, workers, containers or deployment exist yet.
 
@@ -512,7 +531,7 @@ No routes, database schemas, events, workers, containers or deployment exist yet
 
 Everything else in this document, in task order:
 
-- Day 1: `common` foundations (settings, logging, errors, metrics, health, app factory, tokens, events, Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure and the shared Dockerfile; Inventory_Service; CI.
+- Day 1: rest of the `common` foundations (metrics, health, app factory, tokens, events, Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure and the shared Dockerfile; Inventory_Service; CI.
 - Day 2: Payment_Mock, Checkout_Service, Catalog_Service, Notification_Worker, local gateway routing.
 - Day 3: spike protection, observability stack, contract docs, k6 suite, production Compose, TLS gateway and first VM deployment.
 - Day 4: Ops_Copilot, DLQ tooling, festival seeding, Fulfilment_Router, Restock_Advisor, chaos suite, Helm chart, Web_UI, full deployment with load and chaos runs, README.
@@ -525,3 +544,4 @@ One entry per completed task, newest last.
 - **1.1** (2026-12-22): Initialised the Git repository, ignore rules, `.gitattributes` and `AGENTS.md`. Follow-up: added this `ARCHITECTURE.md` and the rule that every task updates it.
 - **1.2** (2026-12-22): Created the uv workspace with `common` and six service packages, console entrypoints and empty FastAPI apps; pinned runtime dependencies; added the TID251 outbox rule, uvloop Windows marker and OTLP/HTTP exporter. Renamed the shared library from `blinkut-common` to `common`.
 - **1.3** (2026-12-22): Added `.env.example` with every configuration key and `scripts/gen_keys.py` for Ed25519 identity and service keys, the Admission_Pass HMAC secret and `jwks.json`. Webhook delivery settings use the `WEBHOOK_` prefix.
+- **2.1** (2026-12-22): Added the first `common` modules: `ServiceSettings`, JSON logging for structlog and stdlib, request context (Correlation_ID, W3C trace context), RFC 9457 problem handlers with URN `type` values, and the pure ASGI `CorrelationMiddleware` that also turns unhandled exceptions into 500 `INTERNAL`.
