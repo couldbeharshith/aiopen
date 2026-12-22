@@ -410,11 +410,35 @@ Built in `common.events` (task 2.5). Nothing produces or consumes these events y
 
 `stock` is a `StockSnapshot` whose validator requires `available + held + confirmed = total`. `ORDER_NAMESPACE` and `order_id_for(reservation_id)` implement `order_id = uuid5(ORDER_NAMESPACE, reservation_id)`.
 
+Built in `common.outbox` and `common.inbox` (task 2.7). No service has these tables yet; every service migration must create them with exactly this shape (the same DDL is in `common.outbox.OUTBOX_DDL` and `common.inbox.INBOX_DDL`):
+
+```sql
+CREATE TABLE outbox (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  topic text NOT NULL,
+  key text NOT NULL,
+  event_type text NOT NULL,
+  payload jsonb NOT NULL,
+  headers jsonb NOT NULL DEFAULT '{}',
+  created_at timestamptz NOT NULL DEFAULT now())
+WITH (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
+
+CREATE TABLE inbox (
+  consumer text NOT NULL,
+  event_id uuid NOT NULL,
+  processed_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (consumer, event_id));
+```
+
+- `OutboxWriter.add(conn, event, headers=None)` inserts one row on the caller's connection, so it commits or rolls back with the caller's transaction. It stores the registry's `topic`, the partition key as `key`, `event_type`, the envelope's JSON (`to_bytes()`) as `payload`, and `headers` = `kafka_headers()` (`event_type`, `event_id`, `correlation_id`, `schema_version`, `traceparent` from the current trace context, `has_order` for inventory events) with any extra `headers` merged over them. It takes any object with `type`, `topic`, `partition_key`, `to_bytes()` and `kafka_headers()` (the `OutboxEvent` protocol), which `Envelope` satisfies.
+- `Inbox.claim(conn, consumer, event_id)` runs `INSERT INTO inbox (consumer, event_id) VALUES ($1, $2) ON CONFLICT DO NOTHING` and returns `False` when that consumer already processed the event. Called inside the side-effect transaction, the claim commits or rolls back with the effect.
+
 ### Spike protection and rate limits
 
 - GCRA rate limits in Redis (one Lua call) per user and per IP: `RATE_LIMIT_USER_*` 20/40, `RATE_LIMIT_IP_*` 5000/10000, `RATE_LIMIT_LOGIN_IP_*` 2/20 (rps/burst). If Redis fails, an in-process limiter takes over for 5 s.
 - Concurrency limit per replica on mutating routes (`MAX_IN_FLIGHT`, 512) → 429 `Retry-After: 1`.
 - Queue budget (`QUEUE_BUDGET_MS`, 150) for a database connection or batch slot → 429 on timeout, 503 on connection errors.
+  - Built for database connections (task 2.7, `common.db`): `Database.acquire()` and `Database.transaction()` wait at most `QUEUE_BUDGET_MS` for a pool connection and raise `DatabaseOverloaded` (429 `OVERLOADED`, `Retry-After: 1`) on timeout. A failed connect or a connection lost while acquiring or inside the block raises `DatabaseUnavailable` (503 `DATABASE_UNAVAILABLE`, `Retry-After: 2`); the original error is chained as the cause. Both subclass `ProblemError`, so handlers return them as problem details without extra code. Workers open their pool with a longer `acquire_timeout_s`. The batch-slot budget arrives with the SKU batcher.
 - Circuit breaker on checkout → inventory (`BREAKER_*`) → 503 `DEPENDENCY_UNAVAILABLE`.
 - Waiting room for Flash_Products (`ADMISSION_RATE`, 50 per second).
 - All 429 responses carry `Retry-After`; rate-limit responses also carry `RateLimit-Policy` and `RateLimit`.
@@ -497,7 +521,8 @@ Package `common`, imported as `common`. It pins every runtime dependency exactly
 | `common.correlation` | built | `CorrelationMiddleware` (pure ASGI): correlation and trace context, `X-Correlation-ID`, sampled access logs, 500 `INTERNAL` for unhandled exceptions |
 | `common.auth` | built | `AuthSettings`, `issue_access_token`, `verify_access_token`, `AccessTokenVerifier` (LRU of verified claims), `ServiceTokenSigner` (per-audience reuse), `ServiceTokenVerifier`, JWKS and key loaders, `install_auth`, `require_user` / `CurrentUser`, `require_service(...)` |
 | `common.events` | built | `Envelope[T]`, `EVENT_REGISTRY` with topic and partition key per event type, payload models, `TOPICS`, `make_envelope`, `decode_envelope`, `order_id_for` |
-| Postgres, `OutboxWriter`, `Inbox` | planned | asyncpg pool with queue budget, transaction helper |
+| `common.db` | built | `DatabaseSettings` (`DATABASE_URL`, `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `QUEUE_BUDGET_MS`); `Database.open(settings, application_name=...)` asyncpg pool with binary orjson codecs for `json` and `jsonb`; `acquire()` and `transaction()` with 429 shedding and 503 on connection loss; `ping()` for readiness; `is_connection_error(exc)` |
+| `common.outbox`, `common.inbox` | built | `OutboxWriter.add(conn, event, headers)`, `Inbox.claim(conn, consumer, event_id)`, `OUTBOX_DDL`, `INBOX_DDL` |
 | `common.kafka` | planned | producer, `OutboxRelay`, `ConsumerRunner` with DLQ |
 | `common.limits`, resilience | planned | GCRA limiter, concurrency limiter, circuit breaker, retry |
 | `common.dlq` | planned | DLQ list and replay, shared by CLI and Ops_Copilot |
@@ -587,6 +612,9 @@ Each entry gives the decision, the reason and the cost accepted.
 30. **Typed routes use FastAPI's Pydantic JSON serializer; untyped routes use our own `OrjsonResponse`.** FastAPI 0.168 deprecates its `ORJSONResponse` because the Pydantic path writes JSON bytes in Rust and is faster for typed routes. Setting `OrjsonResponse` as a default placeholder (`Default(...)`) keeps that path and still renders untyped dicts with orjson. Cost: routers must be created with `create_router` to inherit the orjson default. (Task 2.2)
 31. **Granian's loggers are reconfigured through `log_dictconfig` to propagate to the root handler.** Granian applies its own plain-text logging config in the main and worker processes after our import-time `configure_logging`. Without the override, its startup and error lines would not be JSON. (Task 2.2)
 32. **A failing `/readyz` answers 503 problem details (`NOT_READY`) with per-check results.** It follows the error convention, and orchestrators only read the status code. Check results are `ok`, `failed` or `timeout`, never exception text, because the endpoint has no auth. (Task 2.2)
+33. **Database shed and outage errors are `ProblemError` subclasses (`DatabaseOverloaded`, `DatabaseUnavailable`) raised by `common.db`.** Handlers need no error handling of their own, and workers can treat them as transient through `is_connection_error`. Connection loss covers asyncpg connection errors (class 08), server shutdown and overload codes (57P01, 57P02, 57P03, 53300), socket errors, and asyncpg client errors on a connection the server already dropped. Cost: the last case is reported as 503 rather than 500. (Task 2.7)
+34. **`json` and `jsonb` use binary orjson codecs, and `bytes` parameters count as already-encoded JSON.** The outbox stores `envelope.to_bytes()` without a second encode, and reads return Python objects. Postgres still validates the JSON and normalizes `jsonb` (key order, whitespace), so the stored payload is equivalent, not byte-identical, to the envelope bytes. (Task 2.7)
+35. **`asyncpg-stubs` (dev dependency, matched to asyncpg 0.32) types asyncpg** so `libs/common/src` stays clean under pyright strict mode. (Task 2.7)
 
 Known limits at 10x: hot-row commit latency on one SKU (next step: split stock into buckets), single Postgres and single broker, one outbox relay leader per service, and Python CPU on the reserve path.
 
@@ -603,6 +631,7 @@ Known limits at 10x: hot-row commit latency on one SKU (next step: split stock i
 | 2.2 | `common.metrics` (`MetricsMiddleware` with RED metrics by route template, `start_metrics_server` on `METRICS_PORT` 9000), `common.health` (`/healthz`, `/readyz` with pluggable `Readiness` checks), `common.app` (`create_app`, `create_router`, `OrjsonResponse`), `common.server` (Granian with one worker, `auto` loop, JSON Granian logs), `METRICS_PORT` in `ServiceSettings`. All six API entrypoints build their app with `create_app` and serve only `/healthz`, `/readyz` and the OpenAPI docs |
 | 2.5 | `common.events`: generic `Envelope[T]` with UUIDv7 ids, orjson encoding and registry-based decoding; `EVENT_REGISTRY` with topic, partition key and schema version for all 15 inventory, catalog, command and order event types; payload models with `StockSnapshot`; `TOPICS` and `dlq_topic`; `make_envelope` (correlation id from context), `kafka_headers()`; `ORDER_NAMESPACE` and `order_id_for`. Library code only; no service produces or consumes events yet |
 | 2.3 | `common.auth`: EdDSA Access_Token issue and verify with an LRU of verified claims, `ServiceTokenSigner` with per-audience reuse, `ServiceTokenVerifier` against `jwks.json`, key and JWKS loaders, `AuthSettings`, `install_auth`, `require_user` / `CurrentUser` and `require_service(...)` FastAPI dependencies answering 401 problem details. Library code only; no route uses it yet |
+| 2.7 | `common.db` (asyncpg pool with orjson `json`/`jsonb` codecs, acquire bounded by `QUEUE_BUDGET_MS` → 429 `OVERLOADED`, connection loss → 503 `DATABASE_UNAVAILABLE`, transaction helper, `ping()`), `common.outbox` (`OutboxWriter`) and `common.inbox` (`Inbox`) with the `outbox` and `inbox` table DDL. Library code only; no service opens a database yet |
 
 | 3.2 | `docker/python.Dockerfile`: shared multi-stage image (`ARG SERVICE`, optional `ARG APP`), uv builder with `uv sync --frozen --no-dev --package`, non-editable install with compiled bytecode, `python:3.13-slim-bookworm` runtime as non-root UID 10001, `CMD` running the package's console script; `.dockerignore` |
 
@@ -612,7 +641,7 @@ No business routes, database schemas, event producers or consumers, workers, Com
 
 Everything else in this document, in task order:
 
-- Day 1: rest of the `common` foundations (Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure; Inventory_Service; CI.
+- Day 1: rest of the `common` foundations (relay, consumer runner); Compose infrastructure; Inventory_Service; CI.
 - Day 2: Payment_Mock, Checkout_Service, Catalog_Service, Notification_Worker, local gateway routing.
 - Day 3: spike protection, observability stack, contract docs, k6 suite, production Compose, TLS gateway and first VM deployment.
 - Day 4: Ops_Copilot, DLQ tooling, festival seeding, Fulfilment_Router, Restock_Advisor, chaos suite, Helm chart, Web_UI, full deployment with load and chaos runs, README.
@@ -629,4 +658,5 @@ One entry per completed task, newest last.
 - **2.2** (2026-12-22): Added the app factory `create_app` (logging, `MetricsMiddleware` outside `CorrelationMiddleware`, problem handlers, health router, lifespan that starts the per-process metrics server), RED metrics by route template, `/healthz` and `/readyz` with pluggable checks, `OrjsonResponse` as a default placeholder, and JSON Granian logs. All six APIs now build their app with `create_app`.
 - **2.3** (2026-12-22): Added `common.auth`: Ed25519 Access_Tokens with an LRU of verified claims, per-audience Service_Tokens verified by caller `kid` against `jwks.json`, `AuthSettings`, key loaders and the `require_user` / `require_service` dependencies (401 problem details with `WWW-Authenticate`).
 - **2.5** (2026-12-22): Added `common.events`: the generic event envelope, payload models for all 15 event types, `EVENT_REGISTRY` with topic and partition key per type, the topic catalog in code and `ORDER_NAMESPACE`. Inventory events default their aggregate version to the stock snapshot version.
+- **2.7** (2026-12-22): Added `common.db` (asyncpg pool with binary orjson codecs, acquire bounded by `QUEUE_BUDGET_MS` that sheds with 429 `OVERLOADED`, connection loss mapped to 503 `DATABASE_UNAVAILABLE`, transaction helper, readiness ping), `OutboxWriter` and `Inbox`, and documented the `outbox` and `inbox` table shape every service migration must use. Added the `asyncpg-stubs` dev dependency.
 - **3.2** (2026-12-22): Added the shared multi-stage `docker/python.Dockerfile` (uv 0.8.4 builder, non-editable install with compiled bytecode, slim non-root runtime, `SERVICE` and `APP` build args selecting the console script) and `.dockerignore`.

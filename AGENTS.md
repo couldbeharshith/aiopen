@@ -162,6 +162,7 @@ Planned commands. They become valid as the matching tasks land.
 - Consumers dedupe through the `inbox` table (or version guards in the catalog projector) inside the side-effect transaction, and store offsets only after commit.
 - Money is integer paise. Timestamps are `timestamptz`. IDs are UUIDv7 unless noted. `order_id = uuid5(ORDER_NAMESPACE, reservation_id)`.
 - Lock order is always reservation rows before SKU rows, SKU rows sorted by `(store_id, product_id)`.
+- Database access goes through `common.db.Database` (`acquire()`, `transaction()`). Service migrations create `outbox` and `inbox` exactly as `common.outbox.OUTBOX_DDL` and `common.inbox.INBOX_DDL`.
 - Logs are JSON lines via structlog with `timestamp`, `level`, `service`, `event`, `correlation_id`, `trace_id`, `span_id`. Metrics use route templates, never raw paths.
 - Migrations are plain SQL run by dbmate, one folder per service database.
 - Tests: pytest, pytest-asyncio, Hypothesis, testcontainers. Property tests are named `test_property_<n>_<slug>` and map one-to-one to the design's Correctness Properties.
@@ -263,4 +264,5 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 - Done: 3.2 `docker/python.Dockerfile` (`--build-arg SERVICE=<uv package>`, optional `APP=<console script>`; default `<SERVICE>-api`, else `<SERVICE>`; workers override the command) and `.dockerignore`.
 - Done: 2.3 `common.auth` (Access_Token and Service_Token issue and verify, JWKS and key loaders, `require_user` / `require_service` dependencies; not yet used by any route).
 - Done: 2.5 `common.events` (`Envelope[T]`, `EVENT_REGISTRY`, payload models for all 15 event types, `TOPICS`, `make_envelope`, `decode_envelope`, `ORDER_NAMESPACE` / `order_id_for`; no producers or consumers yet).
-- Next: 2.7 Postgres helpers, outbox, inbox; then relay and consumer runner, Compose infrastructure.
+- Done: 2.7 `common.db` (`Database` pool: queue-budget acquire → 429 `OVERLOADED`, connection loss → 503 `DATABASE_UNAVAILABLE`, `transaction()`, `ping()`, orjson JSON codecs), `common.outbox` (`OutboxWriter`), `common.inbox` (`Inbox`); no service opens a database yet.
+- Next: 2.8 Kafka producer and outbox relay, 2.9 consumer runner, 3.1 Compose infrastructure.

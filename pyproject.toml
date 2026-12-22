@@ -21,6 +21,7 @@ dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "hypothesis==6.177.3",
+    "asyncpg-stubs==0.32.0",
 ]
 
 [tool.uv]
