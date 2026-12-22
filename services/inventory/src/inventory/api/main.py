@@ -1,9 +1,15 @@
 from common.app import create_app
 from common.server import serve
-from inventory.api import reserve
+from inventory.api import demo_login, eval_hooks, reserve
 from inventory.api.runtime import lifespan
+from inventory.settings import InventoryRouteSettings
 
-app = create_app("inventory", [reserve.router], lifespan, title="Inventory_Service")
+route_settings = InventoryRouteSettings()
+routers = [reserve.router, demo_login.router]
+if route_settings.eval_enabled:
+    routers.append(eval_hooks.router)
+
+app = create_app("inventory", routers, lifespan, settings=route_settings, title="Inventory_Service")
 
 
 def run() -> None:

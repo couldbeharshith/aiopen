@@ -1,7 +1,8 @@
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from common.auth import AuthSettings
 from common.db import DatabaseSettings
+from common.settings import ServiceSettings
 
 
 class InventorySettings(DatabaseSettings):
@@ -13,7 +14,18 @@ class InventorySettings(DatabaseSettings):
     reserve_call_timeout_ms: int = Field(default=2000, gt=0)
 
 
-class InventoryApiSettings(InventorySettings, AuthSettings):
+class InventoryRouteSettings(ServiceSettings):
+    """Read at import time to choose the mounted routers; needs no other configuration."""
+
+    eval_enabled: bool = False
+
+    @field_validator("eval_enabled", mode="before")
+    @classmethod
+    def _only_literal_true(cls, value: object) -> object:
+        return value.strip().lower() == "true" if isinstance(value, str) else value
+
+
+class InventoryApiSettings(InventorySettings, AuthSettings, InventoryRouteSettings):
     """Settings of the inventory API process."""
 
     reserve_max_qty: int = Field(default=10, ge=1)

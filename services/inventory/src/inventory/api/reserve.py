@@ -1,22 +1,22 @@
 from datetime import datetime
 from http import HTTPStatus
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import Header, Response
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field
 
 from common.app import create_router
 from common.auth import AccessClaims, CurrentUser
-from common.problems import PROBLEM_MEDIA_TYPE, ProblemError
+from common.problems import ProblemError
+from inventory.api.fields import SkuPart, problem
 from inventory.api.runtime import Runtime
 from inventory.batcher import ReserveOutcome, ReserveResult
 
 IDEMPOTENCY_KEY_MAX_LENGTH = 255
 REPLAYED_HEADER = "Idempotent-Replayed"
 
-SkuPart = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 IdempotencyKey = Annotated[
     str | None,
     Header(
@@ -47,10 +47,6 @@ class ReserveResponse(BaseModel):
     expires_at: datetime
 
 
-def _problem(description: str) -> dict[str, Any]:
-    return {"description": description, "content": {PROBLEM_MEDIA_TYPE: {}}}
-
-
 router = create_router(tags=["reservations"])
 
 
@@ -59,15 +55,15 @@ router = create_router(tags=["reservations"])
     status_code=HTTPStatus.CREATED,
     summary="Hold stock of one product at one store",
     responses={
-        401: _problem("Missing, expired or invalid Access_Token"),
-        404: _problem("Unknown store or product (NOT_FOUND)"),
-        409: _problem("Not enough stock (SOLD_OUT) or per-user limit reached (PURCHASE_LIMIT)"),
-        422: _problem(
+        401: problem("Missing, expired or invalid Access_Token"),
+        404: problem("Unknown store or product (NOT_FOUND)"),
+        409: problem("Not enough stock (SOLD_OUT) or per-user limit reached (PURCHASE_LIMIT)"),
+        422: problem(
             "Invalid body or header (VALIDATION_FAILED), or an Idempotency-Key reused "
             "with a different qty (IDEMPOTENCY_KEY_REUSED)"
         ),
-        429: _problem("Overloaded (OVERLOADED), with Retry-After"),
-        503: _problem("Database unavailable (DATABASE_UNAVAILABLE), with Retry-After"),
+        429: problem("Overloaded (OVERLOADED), with Retry-After"),
+        503: problem("Database unavailable (DATABASE_UNAVAILABLE), with Retry-After"),
     },
 )
 async def reserve(
