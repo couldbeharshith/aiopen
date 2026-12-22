@@ -1,0 +1,89 @@
+[project]
+name = "blinkut"
+version = "0.1.0"
+description = "Blinkut flash-sale backend monorepo"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "blinkut-common",
+    "inventory",
+    "checkout",
+    "catalog",
+    "payment-mock",
+    "notifier",
+    "ops-copilot",
+]
+
+[dependency-groups]
+dev = [
+    "ruff==0.17.8",
+    "pyright[nodejs]==1.1.414",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "hypothesis==6.177.3",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["libs/*", "services/*"]
+
+[tool.uv.sources]
+blinkut-common = { workspace = true }
+inventory = { workspace = true }
+checkout = { workspace = true }
+catalog = { workspace = true }
+payment-mock = { workspace = true }
+notifier = { workspace = true }
+ops-copilot = { workspace = true }
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["libs/*/src", "services/*/src"]
+extend-exclude = ["temp", "agent_temp", "web"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "PERF", "RUF", "ASYNC", "PT", "TID"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "blinkut_common",
+    "inventory",
+    "checkout",
+    "catalog",
+    "payment_mock",
+    "notifier",
+    "ops_copilot",
+]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"blinkut_common.kafka.producer".msg = "Request handlers must not publish; write to the outbox instead."
+"confluent_kafka".msg = "Request handlers must not publish; write to the outbox instead."
+
+[tool.ruff.lint.per-file-ignores]
+# The banned-api list above only applies to modules inside an `api` package.
+"!**/api/**" = ["TID251"]
+
+[tool.pyright]
+pythonVersion = "3.13"
+venvPath = "."
+venv = ".venv"
+include = ["."]
+exclude = ["**/__pycache__", "**/node_modules", "**/.*", "temp", "agent_temp", "web"]
+typeCheckingMode = "standard"
+strict = ["libs/blinkut-common/src"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["libs", "services"]
+norecursedirs = [".*", "temp", "agent_temp", "web", "node_modules", "migrations"]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+markers = [
+    "unit: pure tests without infrastructure",
+    "property: Hypothesis property tests mapped to the design's Correctness Properties",
+    "integration: tests against real Postgres, Redis or Redpanda via testcontainers",
+]

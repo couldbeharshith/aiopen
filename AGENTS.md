@@ -98,7 +98,22 @@ chaos/                            chaos scripts and results/
 docs/                             openapi/, events/*.schema.json, asyncapi.yaml
 web/                              Next.js Web_UI
 README.md, ARCHITECTURE.md        grader-facing docs
+pyproject.toml, uv.lock           uv workspace root (members libs/*, services/*), ruff, pyright, pytest config
+conftest.py                       Hypothesis profiles dev (100 examples, default) and ci (300 examples)
 ```
+
+Python packages and console entrypoints (each service package has an `api` subpackage plus its worker module):
+
+| Package (import name) | Entrypoints |
+|---|---|
+| `inventory` | `inventory-api` (`inventory.api.main:run`), `inventory-worker` (`inventory.worker.main:run`) |
+| `checkout` | `checkout-api`, `checkout-worker` |
+| `catalog` | `catalog-api`, `catalog-projector` (`catalog.projector.main:run`) |
+| `payment-mock` (`payment_mock`) | `payment-mock` |
+| `notifier` | `notifier` |
+| `ops-copilot` (`ops_copilot`) | `ops-copilot` |
+
+Runtime dependencies are pinned exactly in `libs/blinkut-common/pyproject.toml`; services depend on `blinkut-common`. `uvloop` carries the marker `sys_platform != 'win32'` so the workspace also syncs on Windows; Granian picks uvloop automatically on Linux.
 
 ## Commands
 
@@ -112,7 +127,8 @@ Planned commands. They become valid as the matching tasks land.
 | Type check | `uv run pyright` |
 | All tests | `uv run pytest` |
 | Test subsets | `uv run pytest -m unit`, `-m property`, `-m integration` (integration uses testcontainers and needs Docker) |
-| Hypothesis CI profile | `uv run pytest --hypothesis-profile=ci` |
+| Hypothesis CI profile | `uv run pytest --hypothesis-profile=ci` (or `HYPOTHESIS_PROFILE=ci`) |
+| Run a service locally | `uv run inventory-api` (any entrypoint above; APIs listen on port 8000) |
 | Local stack | `docker compose up -d --wait` |
 | Production stack | `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait` |
 | Export contracts | `uv run scripts/export_contracts.py` |
@@ -126,7 +142,7 @@ Planned commands. They become valid as the matching tasks land.
 
 - Error responses are RFC 9457 problem details: `{type, title, status, detail, code, correlation_id}`.
 - Middleware is pure ASGI, never `BaseHTTPMiddleware`.
-- Request handlers never publish to Kafka. Events go to the service's `outbox` table in the same transaction as the state change. A ruff banned-import rule enforces this in `api` packages.
+- Request handlers never publish to Kafka. Events go to the service's `outbox` table in the same transaction as the state change. A ruff banned-import rule (TID251 on `blinkut_common.kafka.producer` and `confluent_kafka`, ignored outside `**/api/**`) enforces this in `api` packages.
 - Consumers dedupe through the `inbox` table (or version guards in the catalog projector) inside the side-effect transaction, and store offsets only after commit.
 - Money is integer paise. Timestamps are `timestamptz`. IDs are UUIDv7 unless noted. `order_id = uuid5(ORDER_NAMESPACE, reservation_id)`.
 - Lock order is always reservation rows before SKU rows, SKU rows sorted by `(store_id, product_id)`.
@@ -215,5 +231,5 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 ## Status
 
 - Day 1 in progress.
-- Done: 1.1 Git repository, `.gitignore`, `.gitattributes`, this file.
-- Next: 1.2 uv workspace and package skeletons.
+- Done: 1.1 Git repository, `.gitignore`, `.gitattributes`, this file. 1.2 uv workspace, package skeletons and tool config.
+- Next: 1.3 `.env.example` and key generation.
