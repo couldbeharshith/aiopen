@@ -257,7 +257,8 @@ Known limits at 10x: hot-row commit latency on one SKU (next: stock buckets), si
 | 4.4-4.6 | built | Reserve endpoint and API runtime; eval hooks, demo login, `seed_sku`; internal attach |
 | 5 | built | CI pipeline and `.gitleaks.toml` (not yet run on GitHub) |
 | 4.7 | built | `inventory.worker.commands.InventoryCommandHandler` (inbox claim, confirm or release, outbox in one transaction); not run by a process yet; no tests |
-| 4.8-4.13 | planned | Sweeper loop, worker wiring and Compose, inventory tests, checkpoint |
+| 4.8 | built | `inventory.worker.sweeper.ExpirySweeper`: `expire_due(500)` every 500 ms, drains at once on a full batch, survives DB errors; not run by a process yet; no tests |
+| 4.9-4.13 | planned | Worker wiring and Compose, inventory tests, checkpoint |
 | Day 2 | planned | Payment_Mock, Checkout, Catalog, Notifier, local gateway |
 | Day 3 | planned | Spike protection, observability, contract docs, k6, production Compose, TLS gateway, first deployment |
 | Day 4 | planned | Ops_Copilot, DLQ tooling, seeding, Fulfilment_Router, Restock_Advisor, chaos, Helm, Web_UI, full deployment, README |
@@ -292,3 +293,5 @@ Today the only Python code calling the inventory database is the batcher, `inven
 - **4.6** (2026-12-23): Internal attach endpoint, first Service_Token route.
 - **ARCHITECTURE.md** (2026-12-23): Condensed to a short overview, diagrams, status and change log.
 - **4.7** (2026-12-23): Inventory command handler: inbox claim, confirm or release, outbox event in one transaction.
+
+- **4.8** (2026-12-23): Expiry sweeper loop over `inventory.expire_due`.
