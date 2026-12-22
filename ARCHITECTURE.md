@@ -167,11 +167,15 @@ sequenceDiagram
   alt sold-out flag set (250 ms TTL)
     I-->>C: 409 SOLD_OUT, no I/O
   else
-    I->>B: enqueue (user, qty, reservation_id)
-    B->>P: SELECT inventory.reserve_batch(...), one round trip
-    P-->>B: outcomes + stock snapshot
-    B-->>I: result per request
-    I-->>C: 201 reservation or 409
+    I->>B: enqueue (user, qty, Idempotency-Key)
+    alt still queued after QUEUE_BUDGET_MS
+      B-->>I: 429 OVERLOADED
+    else
+      B->>P: SELECT inventory.reserve_batch(...), one round trip
+      P-->>B: outcomes + stock snapshot
+      B-->>I: result per request
+    end
+    I-->>C: 201 reservation, 404 or 409
   end
 ```
 
@@ -275,9 +279,9 @@ Every service is a uv workspace package under `services/<name>/` with a `src/` l
 - **Produces:** `inventory.events.v1` (`reservation.created|confirmed|released|expired|confirm_failed`, `stock.adjusted`), `inventory.catalog.v1` (`store.upserted`, `product.upserted`).
 - **Consumes:** `inventory.commands.v1` (`inventory.confirm_reservation`, `inventory.release_reservation`).
 - **Key components:**
-  - SKU batcher: one queue per SKU per replica, at most one in-flight database call per SKU, batches up to 256 requests. The first request on an idle SKU goes immediately.
+  - SKU batcher (`inventory.batcher.ReserveBatcher`): one queue per SKU per replica, at most one in-flight database call per SKU, batches up to 256 requests. The first request on an idle SKU goes immediately; requests still queued after `QUEUE_BUDGET_MS` get 429.
   - `inventory.reserve_batch` (PL/pgSQL): lock the SKU row, resolve idempotent replays, apply `per_user_limit`, allocate greedily in arrival order, update counters, insert reservations and one outbox row per grant, all in one round trip.
-  - Sold-out flag: per replica, 250 ms TTL. A stale flag can cause a brief false 409 but never an oversell.
+  - Sold-out flag: per replica, 250 ms TTL; refuses requests above the last seen `available` without I/O. A stale flag can cause a brief false 409 but never an oversell. Unknown SKUs are remembered for the same time and answered 404.
   - Fulfilment_Router: with `allow_nearest`, a sold-out result tries the nearest stores within `NEAREST_RADIUS_KM` (precomputed neighbors, up to 5 attempts).
   - Waiting_Room: Redis tickets and an admission pointer advanced by `ADMISSION_RATE` per second per Flash_Product. Admitted users get an Admission_Pass that the reserve handler verifies locally.
   - Attach (`POST /internal/reservations/{id}/attach`, caller `checkout`): moves a `HELD` reservation to `PENDING_PAYMENT`, sets `order_id` and extends expiry. It is idempotent for the same `order_id` and changes no stock counters.
@@ -286,7 +290,7 @@ Every service is a uv workspace package under `services/<name>/` with a `src/` l
 
 #### Built: schema and `inventory.reserve_batch` (task 4.1)
 
-The migration `services/inventory/migrations/20261223000000_create_inventory.sql` creates the database schema. No Python code calls it yet; the SKU batcher and the reserve endpoint come next.
+The migration `services/inventory/migrations/20261223000000_create_inventory.sql` creates the database schema. The SKU batcher (task 4.3) calls `inventory.reserve_batch`; the reserve endpoint comes next.
 
 | Table | Columns and constraints |
 |---|---|
@@ -341,6 +345,20 @@ Every state change bumps the SKU `version` once and writes its event in the same
 Events are written by the helper `inventory.write_event(p_event_type, p_sku, p_data, ...)`: topic `inventory.events.v1`, key `store_id:product_id`, an envelope with `aggregate_version` = the SKU `version`, the given correlation id (a new UUIDv7 when missing) and causation id (the command's event id), and `data` = the payload plus `store_id`, `product_id` and `stock`. Headers match `Envelope.kafka_headers()`: `has_order` is `"1"` when `data.order_id` is set (always for confirm results, when attached for released and expired), and `traceparent` is included when given. Payloads validate against `ReservationConfirmed`, `ReservationConfirmFailed`, `ReservationReleased` and `ReservationExpired`.
 
 Verified against Postgres 18.7 in a testcontainer: every attach outcome; confirm, repeat confirm, confirm of `HELD`, release, repeat release, release of `CONFIRMED`, confirm without and with re-reserve, re-reserve refused for `sold_out` and `purchase_limit`; expiry once and attach of an expired reservation; two overlapping sweeps in open transactions expiring disjoint sets; counters adding up after each step; every outbox payload parsed by `parse_envelope` with key and headers equal to the model's; the migration's rollback and re-apply.
+
+#### Built: SKU batcher and sold-out flag (task 4.3)
+
+`inventory.batcher.ReserveBatcher` (`services/inventory/src/inventory/batcher.py`) turns concurrent reserve requests into `inventory.reserve_batch` calls. It is library code; no route uses it yet (the reserve endpoint is task 4.4). Each API replica will hold one instance on its own `common.db.Database` pool, and several instances on separate pools act like separate replicas.
+
+- **API:** `await batcher.reserve(store_id, product_id, user_id, qty, idempotency_key=None)` returns a `ReserveResult` (`outcome` `GRANTED`, `REPLAY`, `SOLD_OUT` or `LIMIT`, plus `reservation_id`, `qty`, `status`, `expires_at` and the batch's `StockLevels` snapshot; `stock` is `None` when the sold-out flag answered). It raises `SkuNotFound` (404 `NOT_FOUND`), `DatabaseOverloaded` (429 `OVERLOADED`, `Retry-After: 1`) or `DatabaseUnavailable` (503 `DATABASE_UNAVAILABLE`, `Retry-After: 2`), all `ProblemError`s. A `qty` below 1 raises `ValueError` before queueing, so one bad caller cannot fail a whole batch. `ReserveBatcher.from_settings(db, InventorySettings)` reads the configuration; `is_sold_out(...)` exposes the flag (for the Fulfilment_Router), `forget(...)` drops the flag and unknown mark of a SKU (for re-seeds), and `aclose()` refuses new requests and waits for queued ones.
+- **Lanes:** one lane per `(store_id, product_id)` with a FIFO queue and one drain task, so at most one database call per SKU is in flight per instance. The first request on an idle SKU starts the drain task at once. Requests arriving while a call runs wait for the next batch, which takes up to `RESERVE_BATCH_MAX_SIZE` (256) queued requests in arrival order. A lane and its task are removed as soon as its queue is empty, so unknown or idle SKUs leave nothing behind.
+- **One round trip:** each batch is one `SELECT ... FROM inventory.reserve_batch(...)` on a pooled connection in autocommit, so lock, decision, inserts and commit cost one statement. The arrays carry each request's user, qty, idempotency key (the array is NULL when no request has one), Correlation_ID and `traceparent`, taken from the request context at submission, so every `reservation.created` event carries its own request's ids. Reservation ids are generated in the database (`uuidv7()`).
+- **Shared futures:** requests with the same user and `Idempotency-Key` queued in one lane share one entry and its future, so they get the same result and occupy one batch slot. A duplicate that arrives after the first was sent joins the next batch and gets `REPLAY` from the database.
+- **Queue budget:** each request's deadline is `QUEUE_BUDGET_MS` (150 ms) after submission. A request still queued at its deadline leaves the queue and gets 429 `OVERLOADED`; a request already sent waits for its result, so a granted reservation is never dropped silently. Shared entries stay queued while any of their callers is waiting. A cancelled caller (client gone) leaves the queue the same way. Pool acquisition has its own `QUEUE_BUDGET_MS` limit in `common.db`, and each call is bounded by `RESERVE_CALL_TIMEOUT_MS` (2,000 ms); a timed-out call answers the whole batch with 503, and any grants it committed expire with their TTL.
+- **Sold-out flag:** after a batch that ends with `available = 0` or refused a request for stock, the instance stores `(now + SOLD_OUT_FLAG_TTL_MS, available)` for the SKU. While it is set, requests for more than that `available` get `SOLD_OUT` without I/O, both on arrival and when queued requests are taken for the next batch. With `available = 0` that is every request; after a partial refusal (5 asked, 3 left) smaller requests still go to the database. A batch without a stock refusal and with stock left clears the flag. A stale flag can only cause a brief false 409, never an oversell.
+- **Unknown SKUs:** `reserve_batch` returns no rows for an unknown SKU. The instance then remembers the SKU as unknown for `SOLD_OUT_FLAG_TTL_MS` and answers 404 without I/O meanwhile. The cache holds at most 10,000 entries (expired entries are pruned first).
+- **Settings:** `inventory.settings.InventorySettings` extends `DatabaseSettings` with `RESERVATION_TTL_S` (120), `RESERVE_BATCH_MAX_SIZE` (256), `SOLD_OUT_FLAG_TTL_MS` (250, 0 disables the flag and the unknown cache) and `RESERVE_CALL_TIMEOUT_MS` (2,000, new in `.env.example`).
+- **Verified** with a scratch script against Postgres 18.7 in a testcontainer: 400 concurrent qty-1 requests through three instances on separate pools against stock 100 granted exactly 100 in three database calls (one `version` bump, 100 reservations and 100 outbox rows); the next request was answered from the flag without a call, and one after the TTL went to the database; two requests for an unknown SKU made one call and both got 404; five concurrent requests with one key got one reservation; `LIMIT` and a cross-instance `REPLAY`; a request queued behind a call blocked on the SKU row lock got 429 after about 155 ms while the blocked request was granted after the lock was released; a call past `RESERVE_CALL_TIMEOUT_MS` got 503 and changed no stock; an exhausted pool gave 429; no lanes were left afterwards.
 
 ### Checkout_Service (`services/checkout`)
 
@@ -426,7 +444,7 @@ Tokens (built in `common.auth`, task 2.3; no service uses them yet):
 
 ### Idempotency
 
-- Reserve: optional `Idempotency-Key`, deduplicated inside `reserve_batch` after the SKU lock (unique index on `(user_id, store_id, product_id, idempotency_key)`), and within one batch by sharing a future. The database side is built (task 4.1): matching reservations come back as `REPLAY`, including duplicates inside one batch; the shared future arrives with the SKU batcher.
+- Reserve: optional `Idempotency-Key`, deduplicated inside `reserve_batch` after the SKU lock (unique index on `(user_id, store_id, product_id, idempotency_key)`), and within one batch by sharing a future. Both sides are built: in the database (task 4.1) matching reservations come back as `REPLAY`, including duplicates inside one batch; in the SKU batcher (task 4.3) duplicates queued together share one entry and future. The reserve endpoint that reads the header is task 4.4.
 - Checkout: mandatory `Idempotency-Key`, stored in `idempotency_keys` with the final response in the same transaction as the order insert. Order ids derive from reservation ids.
 - Payment_Mock: every intent, cancel and refund call carries an idempotency key (`order_id`, `intent:{order}`, `cancel:{order}`, `refund:{order}`).
 - Webhooks and consumers: dedupe through the `inbox` table (`(consumer, event_id)` primary key) inside the side-effect transaction. The catalog projector uses version guards instead.
@@ -531,7 +549,8 @@ Built in `common.kafka.consumer` (task 2.9). No worker runs a consumer yet.
 - GCRA rate limits in Redis (one Lua call) per user and per IP: `RATE_LIMIT_USER_*` 20/40, `RATE_LIMIT_IP_*` 5000/10000, `RATE_LIMIT_LOGIN_IP_*` 2/20 (rps/burst). If Redis fails, an in-process limiter takes over for 5 s.
 - Concurrency limit per replica on mutating routes (`MAX_IN_FLIGHT`, 512) → 429 `Retry-After: 1`.
 - Queue budget (`QUEUE_BUDGET_MS`, 150) for a database connection or batch slot → 429 on timeout, 503 on connection errors.
-  - Built for database connections (task 2.7, `common.db`): `Database.acquire()` and `Database.transaction()` wait at most `QUEUE_BUDGET_MS` for a pool connection and raise `DatabaseOverloaded` (429 `OVERLOADED`, `Retry-After: 1`) on timeout. A failed connect or a connection lost while acquiring or inside the block raises `DatabaseUnavailable` (503 `DATABASE_UNAVAILABLE`, `Retry-After: 2`); the original error is chained as the cause. Both subclass `ProblemError`, so handlers return them as problem details without extra code. Workers open their pool with a longer `acquire_timeout_s`. The batch-slot budget arrives with the SKU batcher.
+  - Built for database connections (task 2.7, `common.db`): `Database.acquire()` and `Database.transaction()` wait at most `QUEUE_BUDGET_MS` for a pool connection and raise `DatabaseOverloaded` (429 `OVERLOADED`, `Retry-After: 1`) on timeout. A failed connect or a connection lost while acquiring or inside the block raises `DatabaseUnavailable` (503 `DATABASE_UNAVAILABLE`, `Retry-After: 2`); the original error is chained as the cause. Both subclass `ProblemError`, so handlers return them as problem details without extra code. Workers open their pool with a longer `acquire_timeout_s`.
+  - Built for batch slots (task 4.3, `inventory.batcher`): a reserve request still queued in its SKU lane after `QUEUE_BUDGET_MS` raises the same `DatabaseOverloaded`.
 - Circuit breaker on checkout → inventory (`BREAKER_*`) → 503 `DEPENDENCY_UNAVAILABLE`.
 - Waiting room for Flash_Products (`ADMISSION_RATE`, 50 per second).
 - All 429 responses carry `Retry-After`; rate-limit responses also carry `RateLimit-Policy` and `RateLimit`.
@@ -574,6 +593,7 @@ All configuration comes from environment variables read by pydantic-settings. Ev
 | `RESERVATION_TTL_S` | 120 | Lifetime of a `HELD` reservation |
 | `PAYMENT_WINDOW_S`, `RESERVATION_GRACE_S` | 600, 60 | Pending-payment lock and inventory safety margin |
 | `RESERVE_MAX_QTY` | 10 | Max `qty` per reserve request |
+| `RESERVE_BATCH_MAX_SIZE`, `SOLD_OUT_FLAG_TTL_MS`, `RESERVE_CALL_TIMEOUT_MS` | 256, 250, 2000 | SKU batcher: requests per batch, sold-out flag and unknown-SKU cache lifetime, bound on one `reserve_batch` call |
 | `QUEUE_BUDGET_MS`, `MAX_IN_FLIGHT` | 150, 512 | Load shedding |
 | `L1_TTL_MS` | 1000 | Catalog in-process cache freshness |
 | `DECLINE_RATE` | 0.0 (0.1 in our load and chaos runs) | Payment_Mock decline fraction |
@@ -758,6 +778,10 @@ Each entry gives the decision, the reason and the cost accepted.
 51. **Reservation transitions are PL/pgSQL functions that build their events in SQL, like `reserve_batch`.** Each transition is one round trip with its outbox row in the same statement sequence, and the SQL is exactly what the reference-model property tests exercise. The envelope shape is duplicated in SQL (`inventory.write_event`); the check that every outbox payload parses with `common.events` keeps the two in line. (Task 4.2)
 52. **Re-reserve also applies the per-user limit, and commands for a reservation attached to another order are refused.** Without the limit check, expire-then-reserve-again plus a late payment could exceed `per_user_limit`. Order ids derive from reservation ids, so a mismatch indicates a bug: confirm answers `confirm_failed` (`order_mismatch`, so the paying order is refunded) and release is ignored, so it never frees another order's stock. (Task 4.2)
 53. **Attach treats `PENDING_PAYMENT` as idempotent only while unexpired, and `CONFIRMED` always, for the same order.** A retry after the hold lapsed gets 409 instead of creating an order whose stock the sweeper is about to return. (Task 4.2)
+54. **The sold-out flag remembers the last seen `available` and refuses only larger requests.** The design sets the flag on any stock refusal; refusing every request after a partial refusal (5 asked, 3 left) would turn away satisfiable small requests for 250 ms. With `available = 0` the flag refuses everything, as designed. (Task 4.3)
+55. **Unknown SKUs are cached negatively for the sold-out flag's TTL, with no positive cache.** `reserve_batch` already tells an unknown SKU (no rows) from a refusal, so only repeated requests for unknown SKUs need the cache. The short lifetime means a SKU created by eval setup on another replica becomes reservable within 250 ms. (Task 4.3)
+56. **A reserve request leaves the queue at its deadline, but once sent it waits for its result.** Abandoning a sent request could commit a reservation nobody receives. Its wait is bounded by `RESERVE_CALL_TIMEOUT_MS` instead, a new setting not in the design: without it, one stuck call would block the SKU's lane on that replica. Cost: after a timeout the batch answers 503 even if its grants committed; those holds expire with their TTL. (Task 4.3)
+57. **The batch call runs in autocommit, not in `Database.transaction()`.** `reserve_batch` is one statement, so its implicit transaction is atomic and the batch costs one round trip instead of three (`BEGIN`, call, `COMMIT`). (Task 4.3)
 
 Known limits at 10x: hot-row commit latency on one SKU (next step: split stock into buckets), single Postgres and single broker, one outbox relay leader per service, and Python CPU on the reserve path.
 
@@ -781,12 +805,13 @@ Known limits at 10x: hot-row commit latency on one SKU (next step: split stock i
 | 2.9 | `common.kafka.consumer`: `create_consumer` (`AIOConsumer` with manual offset store), `ConsumerRunner` (one poll loop, per-partition worker tasks in offset order, header pre-filter, transient retries with partition pause, 5 handler retries then `<topic>.dlq` with `x-*` error headers, validation errors to the DLQ at once, backpressure by pause and resume, revoke handling, correlation and trace context from headers, `consumer_events_total`, `consumer_handle_seconds`, `consumer_lag`). Library code only; no worker runs a consumer yet |
 | 3.2 | `docker/python.Dockerfile`: shared multi-stage image (`ARG SERVICE`, optional `ARG APP`), uv builder with `uv sync --frozen --no-dev --package`, non-editable install with compiled bytecode, `python:3.13-slim-bookworm` runtime as non-root UID 10001, `CMD` running the package's console script; `.dockerignore` |
 | 3.1 | `docker-compose.yml` with Postgres 18.7, Redis 8.12, a single Redpanda 26.3 broker, redpanda-console (profile `operator`), one-shot `topics-init` and `migrate`; health checks, `nofile` 65535, capped logs, named volumes, loopback-only host ports, top-level secrets for every key file. `deploy/postgres/` (`postgresql.conf`, `init/01-service-databases.sh` for the five roles and databases, `migrate.sh`), `deploy/redpanda/topics-init.sh` (eight topics, auto-creation off), empty `services/<name>/migrations/` folders. Verified locally: stack healthy, topics and retention as listed, roles isolated, dbmate applies a migration as the owning role |
-| 4.1 | Inventory migration `services/inventory/migrations/20261223000000_create_inventory.sql`: `stores`, `products`, `inventory` (counter `CHECK`s, fillfactor 50), `reservation_status` enum, `reservations` with three partial indexes, `store_neighbors`, `outbox`, `inbox`; schema `inventory` with the PL/pgSQL `inventory.reserve_batch` (SKU lock, replays, per-user limit, greedy allocation, one version bump, `HELD` inserts, one `reservation.created` outbox row per grant with the snapshot, per-entry outcomes). Database code only; no Python code calls it yet |
+| 4.1 | Inventory migration `services/inventory/migrations/20261223000000_create_inventory.sql`: `stores`, `products`, `inventory` (counter `CHECK`s, fillfactor 50), `reservation_status` enum, `reservations` with three partial indexes, `store_neighbors`, `outbox`, `inbox`; schema `inventory` with the PL/pgSQL `inventory.reserve_batch` (SKU lock, replays, per-user limit, greedy allocation, one version bump, `HELD` inserts, one `reservation.created` outbox row per grant with the snapshot, per-entry outcomes). Called by the SKU batcher (task 4.3) |
 | 4.2 | Inventory migration `services/inventory/migrations/20261223000100_reservation_transitions.sql`: PL/pgSQL `inventory.attach_reservation`, `inventory.confirm_reservation` (with re-reserve), `inventory.release_reservation`, `inventory.expire_due` (`SKIP LOCKED`, sorted SKU updates, one version bump per SKU) and the event helper `inventory.write_event`; result events `reservation.confirmed`, `reservation.confirm_failed`, `reservation.released`, `reservation.expired` with snapshot and `has_order`. Database code only; no Python code calls them yet |
+| 4.3 | `inventory.batcher.ReserveBatcher`: one lane and drain task per SKU with at most one `inventory.reserve_batch` call in flight, batches up to `RESERVE_BATCH_MAX_SIZE`, shared futures for duplicate idempotency keys, queue deadline → 429 `OVERLOADED`, call timeout → 503, sold-out flag (`SOLD_OUT_FLAG_TTL_MS`, refuses requests above the last seen `available`), negative cache for unknown SKUs → 404 `NOT_FOUND`; `inventory.settings.InventorySettings`; `RESERVE_CALL_TIMEOUT_MS` in `.env.example`. Library code only; no route uses it yet |
 | 2.10 | Property 13 test for `common.kafka.consumer` (`libs/common/tests/test_consumer_ordering_property.py`, marker `property`): brokerless fakes for the consumer and DLQ producer; per-partition handler order, retries and dead-lettering in offset order, and offsets stored only after earlier messages finished |
 | 2.11 | Property 12 test for `common.inbox` (`libs/common/tests/test_inbox_property.py`, markers `property` and `integration`): duplicate, rolled-back and concurrent deliveries against Postgres 18.7 in testcontainers apply each event once per consumer. Dev dependency `testcontainers` |
 
-Only the inventory database schema, `inventory.reserve_batch` and the reservation transition functions exist on the database side. No business routes, event producers or consumers, workers or deployment exist yet. The image builds and starts the API apps under Granian with health endpoints and `/metrics` on port 9000. The Compose stack runs only the data stores and the one-shot setup containers; no application service is wired into it.
+Only the inventory database schema, `inventory.reserve_batch` and the reservation transition functions exist on the database side; the SKU batcher is the only Python code that calls the inventory database. No business routes, event producers or consumers, workers or deployment exist yet. The image builds and starts the API apps under Granian with health endpoints and `/metrics` on port 9000. The Compose stack runs only the data stores and the one-shot setup containers; no application service is wired into it.
 
 ### Planned
 
@@ -820,3 +845,4 @@ One entry per completed task, newest last.
 - **2.11** (2026-12-23): Added `libs/common/tests/test_inbox_property.py` (Property 12: consumer idempotency through the Inbox, against a real Postgres via testcontainers) and the pinned `testcontainers` dev dependency. Tests that need Docker carry the `integration` marker. No changes to `common.inbox` or `common.db` were needed.
 - **2.10** (2026-12-23): Added `libs/common/tests/test_consumer_ordering_property.py` (Property 13: per-partition ordering and offset storage in the consumer runner, with brokerless fakes and injected failures). No changes to `common.kafka.consumer` were needed.
 - **4.2** (2026-12-23): Added the reservation transition migration: PL/pgSQL attach (conditional, no stock or event), confirm with the transition table and re-reserve (per-user limit applied), release, and the expiry sweep (`SKIP LOCKED` reservations, sorted SKU updates, one version bump per SKU), plus `inventory.write_event` writing `reservation.confirmed|confirm_failed|released|expired` outbox rows with snapshot and `has_order`. Lock order is reservation then SKU everywhere.
+- **4.3** (2026-12-23): Added the SKU batcher `inventory.batcher.ReserveBatcher` (per-SKU lanes with one in-flight `reserve_batch` call, batches up to 256, shared futures for duplicate idempotency keys, queue-budget 429, call-timeout 503), the per-instance sold-out flag that refuses requests above the last seen `available`, a short negative cache for unknown SKUs (404), and `InventorySettings` with the new `RESERVE_CALL_TIMEOUT_MS`.

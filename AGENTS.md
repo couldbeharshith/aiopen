@@ -210,6 +210,7 @@ The authoritative list with defaults is `.env.example`, grouped by section (gate
 | `RESERVATION_TTL_S` | 120 | Lifetime of a HELD reservation |
 | `PAYMENT_WINDOW_S`, `RESERVATION_GRACE_S` | 600, 60 | Pending-payment lock and inventory safety margin |
 | `RESERVE_MAX_QTY` | 10 | Max `qty` per reserve request (422 above) |
+| `RESERVE_BATCH_MAX_SIZE`, `SOLD_OUT_FLAG_TTL_MS`, `RESERVE_CALL_TIMEOUT_MS` | 256, 250, 2000 | SKU batcher batch size, sold-out flag and unknown-SKU cache lifetime, bound on one `reserve_batch` call (503 after) |
 | `QUEUE_BUDGET_MS` | 150 | Max wait for a DB connection or batch slot before 429 |
 | `MAX_IN_FLIGHT` | 512 (Compose may override per service) | Concurrency limit for mutating routes |
 | `RATE_LIMIT_USER_*`, `RATE_LIMIT_IP_*`, `RATE_LIMIT_LOGIN_IP_*` | 20/40, 5000/10000, 2/20 (rps/burst) | GCRA limits |
@@ -275,4 +276,5 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 - Done: 2.10 Property 13 test (`libs/common/tests/test_consumer_ordering_property.py`, per-partition ordering and offset storage in `ConsumerRunner` with brokerless fakes). Task 2 is complete.
 - Done: 4.1 inventory migration (`services/inventory/migrations/20261223000000_create_inventory.sql`: tables, enum, checks, partial indexes, `outbox`, `inbox`) and the PL/pgSQL `inventory.reserve_batch` (outcomes `GRANTED`, `REPLAY`, `SOLD_OUT`, `LIMIT`; no rows for an unknown SKU); no Python code calls it yet.
 - Done: 4.2 reservation transition migration (`services/inventory/migrations/20261223000100_reservation_transitions.sql`): `inventory.attach_reservation` (outcomes `ATTACHED`, `ALREADY_ATTACHED`, `NOT_FOUND`, `NOT_ACTIVE`; no stock change, no event), `inventory.confirm_reservation` (`CONFIRMED`, `RERESERVED`, `CONFIRM_FAILED` with a reason, `ALREADY_CONFIRMED`, `NOT_FOUND`), `inventory.release_reservation` (`RELEASED`, `IGNORED`, `NOT_FOUND`), `inventory.expire_due(limit)` and the outbox helper `inventory.write_event`. Callers (attach endpoint, command consumer with `Inbox.claim`, sweeper loop) run them inside their own transaction; no Python code calls them yet.
-- Next: 4.3 (SKU batcher), then 4.4–4.9 and 5.
+- Done: 4.3 `inventory.batcher.ReserveBatcher` (per-SKU lanes with one in-flight `inventory.reserve_batch` call, batches up to `RESERVE_BATCH_MAX_SIZE`, shared futures for duplicate idempotency keys, queue deadline → 429 `OVERLOADED`, call timeout `RESERVE_CALL_TIMEOUT_MS` → 503, sold-out flag refusing requests above the last seen `available`, short negative cache for unknown SKUs → `SkuNotFound` 404) and `inventory.settings.InventorySettings`. Not used by a route yet.
+- Next: 4.4 (reserve endpoint, using one `ReserveBatcher.from_settings(db, settings)` per process), then 4.5–4.9 and 5.
