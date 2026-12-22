@@ -18,6 +18,7 @@ class ServiceSettings(BaseSettings):
 
     log_level: LogLevel = "INFO"
     access_log_sample: float = Field(default=0.05, ge=0.0, le=1.0)
+    metrics_port: int = Field(default=9000, ge=0, le=65535)
 
     @field_validator("log_level", mode="before")
     @classmethod

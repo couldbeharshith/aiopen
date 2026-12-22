@@ -433,17 +433,20 @@ Built in `common.problems` and `common.correlation` (task 2.1):
 ### Observability
 
 - **Logs:** structlog JSON lines (via orjson) to stdout with `timestamp`, `level`, `service`, `event`, `correlation_id`, `trace_id`, `span_id`. Middleware reads or creates `X-Correlation-ID` and `traceparent`; internal HTTP calls and outbox headers carry both. 2xx, 409 and 429 access logs are sampled at `ACCESS_LOG_SAMPLE` (0.05). Alloy ships logs to Loki with labels `service` and `level` only.
-  - Built (task 2.1): `common.logging.configure_logging(service, level)` renders structlog and stdlib records through the same processors, so every line is one JSON object; the three correlation fields are always present (`null` outside a request). It also redirects Granian's `_granian` and `granian.access` loggers to this handler in the process that calls it. Named loggers add `logger_name`. Unhandled exceptions add an `exception` field with the formatted traceback. The services do not call it or install the middleware yet; the app factory (task 2.2) will wire both.
+  - Built (task 2.1): `common.logging.configure_logging(service, level)` renders structlog and stdlib records through the same processors, so every line is one JSON object; the three correlation fields are always present (`null` outside a request). It also redirects Granian's `_granian` and `granian.access` loggers to this handler in the process that calls it. Named loggers add `logger_name`. Unhandled exceptions add an `exception` field with the formatted traceback. Every API calls it through the app factory (task 2.2).
   - Built (task 2.1): `CorrelationMiddleware` accepts an inbound `X-Correlation-ID` only if it matches `[A-Za-z0-9._:-]{1,128}` (otherwise it generates a UUIDv7), parses a W3C `traceparent` (keeping trace id and flags, with a new span id for this hop) or creates a new trace with flags `00`, binds the ids to contextvars (`common.context`) and structlog, and returns `X-Correlation-ID` on every response. Each request writes one `http.request` access log with `method`, `path`, route template `route`, `status` and `duration_ms`: 5xx at `error`, other 4xx (except 409 and 429) at `warning`, all of them unsampled.
   - Planned: httpx hooks, outbox headers and consumer context restore (they read `common.context`), and the Alloy and Loki pipeline.
 - **Metrics:** prometheus-client on port 9000 per process, labeled with route templates, never raw paths. Business metrics include `reservations_total`, `reserve_batch_size`, `orders_total`, `oversell_count`, `outbox_backlog`, `consumer_lag`, `read_model_lag_seconds`, `dlq_depth`, `circuit_breaker_state` and `ratelimit_rejections_total`.
+  - Built (task 2.2): `MetricsMiddleware` (pure ASGI) records `http_requests_total` and `http_request_duration_seconds` with labels `service`, `route`, `method`, `status`. `route` is the matched route template including any mount prefix (`/api/stores/{store_id}/products`); unmatched requests are labeled `<unmatched>`, and methods outside the standard seven become `OTHER`, so no label carries client input. Duration buckets run from 1 ms to 10 s. `start_metrics_server(port)` serves the process's default registry (including process and GC collectors) at `:METRICS_PORT/metrics` (default 9000) once per process; port 0 disables it. The app factory starts it in the lifespan, so under Granian it runs in the worker process that serves requests.
+  - Planned: business metrics (they are added by the tasks that own them).
 - **Traces:** OpenTelemetry SDK with parent-based 10% sampling, exported over OTLP/HTTP to Alloy (port 4318), stored in Tempo and linked to logs by `trace_id`.
 - **Dashboards:** Grafana provisioned from `deploy/grafana/`, reachable at `/grafana/*`.
 - **Health:** `/healthz` checks only the event loop; `/readyz` checks the service's database and, for write paths, Redis.
+  - Built (task 2.2, `common.health`): every API serves `GET /healthz` → 200 `{"status": "ok"}` (answering at all proves the event loop runs) and `GET /readyz`. `/readyz` runs the app's named `Readiness` checks concurrently, each with a 1 s timeout; a check fails if it raises, times out or returns `False`. All passing → 200 `{"status": "ready", "checks": {name: "ok"}}`; otherwise 503 problem details with code `NOT_READY`, `Retry-After: 2` and a `checks` member (`ok`, `failed` or `timeout` per check). Each failure is logged as `readiness.check_failed` with the exception type only. No service registers a check yet, so `/readyz` is currently always ready; the Postgres, Redis and broker checks arrive with those clients.
 
 ### Configuration
 
-All configuration comes from environment variables read by pydantic-settings. Every service's settings class extends `common.settings.ServiceSettings` (built, task 2.1), which reads the environment and an optional `.env` in the working directory, ignores keys it does not declare (all services share one `.env`), is immutable, and defines the shared `LOG_LEVEL` and `ACCESS_LOG_SAMPLE`. `.env.example` (built) lists every key with safe defaults, grouped by section: gateway, eval, auth and secrets, webhooks, Postgres, Redis and Redpanda, internal URLs, spike protection, inventory, checkout, Payment_Mock, catalog, notifier, Ops_Copilot, observability, Web_UI. `.env` and `secrets/` are gitignored. Key flags:
+All configuration comes from environment variables read by pydantic-settings. Every service's settings class extends `common.settings.ServiceSettings` (built, task 2.1), which reads the environment and an optional `.env` in the working directory, ignores keys it does not declare (all services share one `.env`), is immutable, and defines the shared `LOG_LEVEL`, `ACCESS_LOG_SAMPLE` and `METRICS_PORT` (task 2.2). `.env.example` (built) lists every key with safe defaults, grouped by section: gateway, eval, auth and secrets, webhooks, Postgres, Redis and Redpanda, internal URLs, spike protection, inventory, checkout, Payment_Mock, catalog, notifier, Ops_Copilot, observability, Web_UI. `.env` and `secrets/` are gitignored. Key flags:
 
 | Key | Default | Effect |
 |---|---|---|
@@ -483,13 +486,15 @@ Package `common`, imported as `common`. It pins every runtime dependency exactly
 
 | Module | Status | Content |
 |---|---|---|
-| `common.server` | built | `serve(target)`: runs Granian (ASGI, port 8000, loop `auto`, which picks uvloop on Linux) |
-| `common.settings` | built | `ServiceSettings` pydantic-settings base with `log_level` and `access_log_sample` |
+| `common.server` | built | `serve(target)`: runs Granian (ASGI, one worker process, port 8000, loop `auto`, which picks uvloop on Linux, log level from `LOG_LEVEL`); Granian's loggers propagate to the JSON root handler |
+| `common.app` | built | `create_app(service_name, routers, lifespan, *, settings, title, readiness_checks)`, `create_router(**kwargs)`, `OrjsonResponse`, `readiness(app)` |
+| `common.metrics` | built | `MetricsMiddleware` (pure ASGI RED metrics by route template), `start_metrics_server(port)`, `route_template(scope)` |
+| `common.health` | built | `Readiness` (named async checks with timeout), `health_router(readiness)` with `/healthz` and `/readyz` |
+| `common.settings` | built | `ServiceSettings` pydantic-settings base with `log_level`, `access_log_sample` and `metrics_port` |
 | `common.logging` | built | `configure_logging(service, level)` (structlog and stdlib as orjson JSON lines), `get_logger(name)` |
 | `common.context` | built | Correlation_ID and `TraceContext` contextvars, `parse_traceparent`, `bound_request_context(...)` |
 | `common.problems` | built | `ProblemError`, `problem_response(...)`, `install_problem_handlers(app)` for RFC 9457 bodies |
 | `common.correlation` | built | `CorrelationMiddleware` (pure ASGI): correlation and trace context, `X-Correlation-ID`, sampled access logs, 500 `INTERNAL` for unhandled exceptions |
-| metrics, health, app factory | planned | RED middleware, `/healthz`, `/readyz`, `create_app(...)` |
 | `common.auth` | built | `AuthSettings`, `issue_access_token`, `verify_access_token`, `AccessTokenVerifier` (LRU of verified claims), `ServiceTokenSigner` (per-audience reuse), `ServiceTokenVerifier`, JWKS and key loaders, `install_auth`, `require_user` / `CurrentUser`, `require_service(...)` |
 | `common.events` | built | `Envelope[T]`, `EVENT_REGISTRY` with topic and partition key per event type, payload models, `TOPICS`, `make_envelope`, `decode_envelope`, `order_id_for` |
 | Postgres, `OutboxWriter`, `Inbox` | planned | asyncpg pool with queue budget, transaction helper |
@@ -498,12 +503,24 @@ Package `common`, imported as `common`. It pins every runtime dependency exactly
 | `common.dlq` | planned | DLQ list and replay, shared by CLI and Ops_Copilot |
 | webhooks, tracing | planned | signature helpers, OpenTelemetry setup |
 
+### App factory (`common.app`, task 2.2)
+
+Every API module builds its app with `app = create_app("<uv package name>", routers, lifespan, title=...)` and its console script calls `serve("<pkg>.api.main:app")`. `create_app`:
+
+1. Reads `ServiceSettings` (or the settings passed in) and calls `configure_logging(service_name, LOG_LEVEL)`.
+2. Creates the FastAPI app and installs the problem handlers.
+3. Adds the middleware, outermost first: `MetricsMiddleware`, then `CorrelationMiddleware`. Metrics therefore also count the 500 `INTERNAL` that `CorrelationMiddleware` writes for unhandled exceptions.
+4. Mounts the health router, then the service's routers.
+5. Wraps the service's lifespan: it starts the metrics server, enters the service lifespan, and logs `service.started` and `service.stopped`. Lifespans register readiness checks with `readiness(app).add(name, check)`.
+
+JSON rendering: routes with a return type or response model use FastAPI's Pydantic serializer, which writes JSON bytes in Rust. Untyped routes render with `OrjsonResponse` (orjson, non-string keys allowed). The app default and `create_router(...)` set `OrjsonResponse` as a FastAPI default placeholder, which keeps the Pydantic path for typed routes. Routers must come from `create_router` to get the orjson default, because FastAPI does not apply the app default to routes of a separately created `APIRouter`. Problem details are already orjson bytes.
+
 ## Repository layout
 
 ```text
 libs/common/                      shared library (src/common)                        built (partial)
 services/<name>/                  one uv package per service, src/ layout             built (skeleton)
-  src/<pkg>/api/main.py           FastAPI app + run() entrypoint                      built (empty apps)
+  src/<pkg>/api/main.py           create_app(...) app + run() entrypoint              built (health only)
   src/<pkg>/worker|projector/     worker entrypoint                                   built (stub exits)
   migrations/                     dbmate SQL per service database                     planned
 scripts/gen_keys.py               key and JWKS generation                             built
@@ -566,6 +583,10 @@ Each entry gives the decision, the reason and the cost accepted.
 26. **One registry (`common.events.EVENT_REGISTRY`) owns every event's topic, partition key, schema version and payload model.** Producers, consumers and the planned contract export (JSON Schemas, AsyncAPI) read the same models, so schemas cannot drift from the code. `aggregate_id` defaults to the partition key, so the inventory aggregate is the SKU (`store_id:product_id`), which commands also target. (Task 2.5)
 27. **Payload models ignore unknown fields but validate what they know** (positive `qty`, non-negative paise and counters, snapshot sum equal to `total`, aware timestamps, finite coordinates). Consumers tolerate added fields, and a corrupt snapshot fails validation and goes to the DLQ instead of reaching the read model. (Task 2.5)
 28. **`ORDER_NAMESPACE` is `uuid5(NAMESPACE_URL, "urn:blinkut:order")`, defined in `common.events`.** Every service derives the same order id from a reservation id. Changing it would change every order id, so it is fixed. (Task 2.5)
+29. **Granian runs one worker process per container, and the metrics server starts in the app lifespan.** Granian always serves from a child process, so a metrics server started in `run()` would expose the wrong process's registry. Starting it in the lifespan puts `/metrics` in the serving process with the default registry, without prometheus-client multiprocess mode. Cost: a respawned worker rebinds port 9000 and its counters start again from zero, which Prometheus `rate()` handles. (Task 2.2)
+30. **Typed routes use FastAPI's Pydantic JSON serializer; untyped routes use our own `OrjsonResponse`.** FastAPI 0.168 deprecates its `ORJSONResponse` because the Pydantic path writes JSON bytes in Rust and is faster for typed routes. Setting `OrjsonResponse` as a default placeholder (`Default(...)`) keeps that path and still renders untyped dicts with orjson. Cost: routers must be created with `create_router` to inherit the orjson default. (Task 2.2)
+31. **Granian's loggers are reconfigured through `log_dictconfig` to propagate to the root handler.** Granian applies its own plain-text logging config in the main and worker processes after our import-time `configure_logging`. Without the override, its startup and error lines would not be JSON. (Task 2.2)
+32. **A failing `/readyz` answers 503 problem details (`NOT_READY`) with per-check results.** It follows the error convention, and orchestrators only read the status code. Check results are `ok`, `failed` or `timeout`, never exception text, because the endpoint has no auth. (Task 2.2)
 
 Known limits at 10x: hot-row commit latency on one SKU (next step: split stock into buckets), single Postgres and single broker, one outbox relay leader per service, and Python CPU on the reserve path.
 
@@ -578,19 +599,20 @@ Known limits at 10x: hot-row commit latency on one SKU (next step: split stock i
 | 1.1 | Git repository on `main` with remote `origin`; `.gitignore` (scratch dirs, `.kiro/`, `.env`, `secrets/`, Python, Node, k6 and IDE artefacts); `.gitattributes` forcing LF for `*.sh`, `*.sql`, `*.lua`; `AGENTS.md`; this `ARCHITECTURE.md` |
 | 1.2 | uv workspace (`libs/*`, `services/*`) with exact runtime pins in `libs/common`; ruff (including TID251), pyright (strict on `libs/common/src`) and pytest config with markers `unit`, `property`, `integration`; Hypothesis profiles in `conftest.py`; package skeletons for `common` and all six services. Each API is an empty FastAPI app started by `common.server.serve` on port 8000; worker and projector entrypoints exit with "not implemented yet" |
 | 1.3 | `.env.example` with every configuration key; `scripts/gen_keys.py` generating the identity key, one Ed25519 key per service, `admission-pass.key` and `jwks.json` |
-| 2.1 | `common.settings` (`ServiceSettings` base), `common.logging` (structlog and stdlib JSON lines via orjson), `common.context` (Correlation_ID and W3C trace context in contextvars), `common.problems` (RFC 9457 handlers for `ProblemError`, HTTP errors and validation errors), `common.correlation` (`CorrelationMiddleware`: `X-Correlation-ID`, `traceparent`, sampled access logs, 500 `INTERNAL`). Library code only; no service installs them until the app factory (task 2.2) |
+| 2.1 | `common.settings` (`ServiceSettings` base), `common.logging` (structlog and stdlib JSON lines via orjson), `common.context` (Correlation_ID and W3C trace context in contextvars), `common.problems` (RFC 9457 handlers for `ProblemError`, HTTP errors and validation errors), `common.correlation` (`CorrelationMiddleware`: `X-Correlation-ID`, `traceparent`, sampled access logs, 500 `INTERNAL`). Wired into every API by the app factory (task 2.2) |
+| 2.2 | `common.metrics` (`MetricsMiddleware` with RED metrics by route template, `start_metrics_server` on `METRICS_PORT` 9000), `common.health` (`/healthz`, `/readyz` with pluggable `Readiness` checks), `common.app` (`create_app`, `create_router`, `OrjsonResponse`), `common.server` (Granian with one worker, `auto` loop, JSON Granian logs), `METRICS_PORT` in `ServiceSettings`. All six API entrypoints build their app with `create_app` and serve only `/healthz`, `/readyz` and the OpenAPI docs |
 | 2.5 | `common.events`: generic `Envelope[T]` with UUIDv7 ids, orjson encoding and registry-based decoding; `EVENT_REGISTRY` with topic, partition key and schema version for all 15 inventory, catalog, command and order event types; payload models with `StockSnapshot`; `TOPICS` and `dlq_topic`; `make_envelope` (correlation id from context), `kafka_headers()`; `ORDER_NAMESPACE` and `order_id_for`. Library code only; no service produces or consumes events yet |
 | 2.3 | `common.auth`: EdDSA Access_Token issue and verify with an LRU of verified claims, `ServiceTokenSigner` with per-audience reuse, `ServiceTokenVerifier` against `jwks.json`, key and JWKS loaders, `AuthSettings`, `install_auth`, `require_user` / `CurrentUser` and `require_service(...)` FastAPI dependencies answering 401 problem details. Library code only; no route uses it yet |
 
 | 3.2 | `docker/python.Dockerfile`: shared multi-stage image (`ARG SERVICE`, optional `ARG APP`), uv builder with `uv sync --frozen --no-dev --package`, non-editable install with compiled bytecode, `python:3.13-slim-bookworm` runtime as non-root UID 10001, `CMD` running the package's console script; `.dockerignore` |
 
-No routes, database schemas, event producers or consumers, workers, Compose stack or deployment exist yet. The image builds and starts the empty API apps under Granian.
+No business routes, database schemas, event producers or consumers, workers, Compose stack or deployment exist yet. The image builds and starts the API apps under Granian with health endpoints and `/metrics` on port 9000.
 
 ### Planned
 
 Everything else in this document, in task order:
 
-- Day 1: rest of the `common` foundations (metrics, health, app factory, Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure; Inventory_Service; CI.
+- Day 1: rest of the `common` foundations (Postgres, outbox, inbox, relay, consumer runner); Compose infrastructure; Inventory_Service; CI.
 - Day 2: Payment_Mock, Checkout_Service, Catalog_Service, Notification_Worker, local gateway routing.
 - Day 3: spike protection, observability stack, contract docs, k6 suite, production Compose, TLS gateway and first VM deployment.
 - Day 4: Ops_Copilot, DLQ tooling, festival seeding, Fulfilment_Router, Restock_Advisor, chaos suite, Helm chart, Web_UI, full deployment with load and chaos runs, README.
@@ -604,6 +626,7 @@ One entry per completed task, newest last.
 - **1.2** (2026-12-22): Created the uv workspace with `common` and six service packages, console entrypoints and empty FastAPI apps; pinned runtime dependencies; added the TID251 outbox rule, uvloop Windows marker and OTLP/HTTP exporter. Renamed the shared library from `blinkut-common` to `common`.
 - **1.3** (2026-12-22): Added `.env.example` with every configuration key and `scripts/gen_keys.py` for Ed25519 identity and service keys, the Admission_Pass HMAC secret and `jwks.json`. Webhook delivery settings use the `WEBHOOK_` prefix.
 - **2.1** (2026-12-22): Added the first `common` modules: `ServiceSettings`, JSON logging for structlog and stdlib, request context (Correlation_ID, W3C trace context), RFC 9457 problem handlers with URN `type` values, and the pure ASGI `CorrelationMiddleware` that also turns unhandled exceptions into 500 `INTERNAL`.
+- **2.2** (2026-12-22): Added the app factory `create_app` (logging, `MetricsMiddleware` outside `CorrelationMiddleware`, problem handlers, health router, lifespan that starts the per-process metrics server), RED metrics by route template, `/healthz` and `/readyz` with pluggable checks, `OrjsonResponse` as a default placeholder, and JSON Granian logs. All six APIs now build their app with `create_app`.
 - **2.3** (2026-12-22): Added `common.auth`: Ed25519 Access_Tokens with an LRU of verified claims, per-audience Service_Tokens verified by caller `kid` against `jwks.json`, `AuthSettings`, key loaders and the `require_user` / `require_service` dependencies (401 problem details with `WWW-Authenticate`).
 - **2.5** (2026-12-22): Added `common.events`: the generic event envelope, payload models for all 15 event types, `EVENT_REGISTRY` with topic and partition key per type, the topic catalog in code and `ORDER_NAMESPACE`. Inventory events default their aggregate version to the stock snapshot version.
 - **3.2** (2026-12-22): Added the shared multi-stage `docker/python.Dockerfile` (uv 0.8.4 builder, non-editable install with compiled bytecode, slim non-root runtime, `SERVICE` and `APP` build args selecting the console script) and `.dockerignore`.

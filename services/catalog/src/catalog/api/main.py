@@ -1,8 +1,7 @@
-from fastapi import FastAPI
-
+from common.app import create_app
 from common.server import serve
 
-app = FastAPI(title="Catalog_Service")
+app = create_app("catalog", title="Catalog_Service")
 
 
 def run() -> None:

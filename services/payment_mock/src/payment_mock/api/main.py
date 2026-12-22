@@ -1,8 +1,7 @@
-from fastapi import FastAPI
-
+from common.app import create_app
 from common.server import serve
 
-app = FastAPI(title="Payment_Mock")
+app = create_app("payment-mock", title="Payment_Mock")
 
 
 def run() -> None:

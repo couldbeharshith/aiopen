@@ -157,6 +157,7 @@ Planned commands. They become valid as the matching tasks land.
 - Auth: settings of services that handle tokens extend `common.auth.AuthSettings`; call `install_auth(app, ...)` at startup, then protect routes with `user: CurrentUser` or `Depends(require_service("checkout"))`. Outgoing internal calls send `ServiceTokenSigner.authorization_header(<target>)`.
 - Service settings subclass `common.settings.ServiceSettings`. Log through `common.logging.get_logger()`; event names are dotted (`http.request`).
 - Middleware is pure ASGI, never `BaseHTTPMiddleware`.
+- APIs build their app with `common.app.create_app("<uv package name>", routers, lifespan, title=...)` and run it with `common.server.serve("<pkg>.api.main:app")`. Create routers with `common.app.create_router(...)` (orjson default for untyped routes; typed routes keep FastAPI's Pydantic serializer). Lifespans register readiness checks with `readiness(app).add(name, check)`. Never start the metrics server outside the lifespan in APIs; workers call `common.metrics.start_metrics_server(port)` themselves.
 - Request handlers never publish to Kafka. Events go to the service's `outbox` table in the same transaction as the state change. A ruff banned-import rule (TID251 on `common.kafka.producer` and `confluent_kafka`, ignored outside `**/api/**`) enforces this in `api` packages.
 - Consumers dedupe through the `inbox` table (or version guards in the catalog projector) inside the side-effect transaction, and store offsets only after commit.
 - Money is integer paise. Timestamps are `timestamptz`. IDs are UUIDv7 unless noted. `order_id = uuid5(ORDER_NAMESPACE, reservation_id)`.
@@ -257,8 +258,9 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 
 - Day 1 in progress.
 - Done: task 1 (repository bootstrap): 1.1 Git repository, `.gitignore`, `.gitattributes`, this file. 1.2 uv workspace, package skeletons and tool config. 1.3 `.env.example` and `scripts/gen_keys.py`. Follow-up to 1.1: `ARCHITECTURE.md` added; it now records status and a change log for every task.
-- Done: 2.1 `common.settings`, `common.logging`, `common.context`, `common.problems`, `common.correlation` (not yet wired into the service apps).
+- Done: 2.1 `common.settings`, `common.logging`, `common.context`, `common.problems`, `common.correlation` (wired into every API by the 2.2 app factory).
+- Done: 2.2 `common.app` (`create_app`, `create_router`, `OrjsonResponse`), `common.metrics` (RED middleware, metrics server on `METRICS_PORT`), `common.health` (`/healthz`, `/readyz` with `Readiness` checks), `common.server` (Granian runner). All six APIs use `create_app`.
 - Done: 3.2 `docker/python.Dockerfile` (`--build-arg SERVICE=<uv package>`, optional `APP=<console script>`; default `<SERVICE>-api`, else `<SERVICE>`; workers override the command) and `.dockerignore`.
 - Done: 2.3 `common.auth` (Access_Token and Service_Token issue and verify, JWKS and key loaders, `require_user` / `require_service` dependencies; not yet used by any route).
 - Done: 2.5 `common.events` (`Envelope[T]`, `EVENT_REGISTRY`, payload models for all 15 event types, `TOPICS`, `make_envelope`, `decode_envelope`, `ORDER_NAMESPACE` / `order_id_for`; no producers or consumers yet).
-- Next: 2.2 metrics, health endpoints and the app factory (wires logging, `CorrelationMiddleware` and `install_problem_handlers`).
+- Next: 2.7 Postgres helpers, outbox, inbox; then relay and consumer runner, Compose infrastructure.

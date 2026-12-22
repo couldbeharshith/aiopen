@@ -1,8 +1,7 @@
-from fastapi import FastAPI
-
+from common.app import create_app
 from common.server import serve
 
-app = FastAPI(title="Ops_Copilot")
+app = create_app("ops-copilot", title="Ops_Copilot")
 
 
 def run() -> None:

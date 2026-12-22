@@ -1,8 +1,7 @@
-from fastapi import FastAPI
-
+from common.app import create_app
 from common.server import serve
 
-app = FastAPI(title="Notification_Worker")
+app = create_app("notifier", title="Notification_Worker")
 
 
 def run() -> None:
