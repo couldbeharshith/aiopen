@@ -122,7 +122,7 @@ Planned commands. They become valid as the matching tasks land.
 | Purpose | Command |
 |---|---|
 | Install Python deps | `uv sync` |
-| Generate keys into `secrets/` | `uv run scripts/gen_keys.py` |
+| Generate keys into `secrets/` | `uv run scripts/gen_keys.py` (keeps existing keys; `--rotate` replaces all, `--dir` sets the output) |
 | Lint and format check | `uv run ruff check .` and `uv run ruff format --check .` |
 | Type check | `uv run pyright` |
 | All tests | `uv run pytest` |
@@ -149,7 +149,9 @@ Planned commands. They become valid as the matching tasks land.
 - Logs are JSON lines via structlog with `timestamp`, `level`, `service`, `event`, `correlation_id`, `trace_id`, `span_id`. Metrics use route templates, never raw paths.
 - Migrations are plain SQL run by dbmate, one folder per service database.
 - Tests: pytest, pytest-asyncio, Hypothesis, testcontainers. Property tests are named `test_property_<n>_<slug>` and map one-to-one to the design's Correctness Properties.
-- Secrets live in `.env` and `secrets/`, both gitignored. Every configuration key is listed in `.env.example`.
+- Secrets live in `.env` and `secrets/`, both gitignored. Every configuration key is listed in `.env.example`; add new keys there in the matching section.
+- Service identities (JWT `iss`, JWKS `kid`, key file names) use the uv package names: `inventory`, `checkout`, `catalog`, `payment-mock`, `notifier`, `ops-copilot`. Access_Tokens use `iss` and `kid` `blinkut-identity` and `aud` `blinkut-api`.
+- `scripts/gen_keys.py` writes to `secrets/`: `identity.pem` (Ed25519, inventory-api only), `service-<name>.pem` (one Ed25519 key per service), `admission-pass.key` (HMAC secret for Admission_Passes) and `jwks.json` (public OKP/Ed25519 keys with `kid`, `alg` `EdDSA`). Services read them from `SECRETS_DIR` (`/run/secrets` in containers); Compose mounts each container only the files it needs.
 - `.gitattributes` forces LF for `*.sh`, `*.sql` and `*.lua` so they run inside Linux containers.
 - Local k6 and chaos output goes to `loadtest/results/local/` and `chaos/results/local/` (gitignored). Deployment results in `loadtest/results/` and `chaos/results/` are committed.
 - Commits: the user authorizes commits per task in this project. One small commit per finished subtask, staged by name. Pushes to `origin` (`https://github.com/couldbeharshith/aiopen.git`, branch `main`) need explicit permission.
@@ -176,26 +178,34 @@ Host port mappings for local development are defined in `docker-compose.yml` (ta
 
 ## Env flags
 
-The authoritative list with defaults is `.env.example` (task 1.3). Key flags from the design:
+The authoritative list with defaults is `.env.example`, grouped by section (gateway, eval, auth, webhooks, Postgres, Redis and Redpanda, internal URLs, spike protection, inventory, checkout, Payment_Mock, catalog, notifier, Ops_Copilot, observability, Web_UI). Key flags:
 
 | Key | Default | Effect |
 |---|---|---|
-| `EVAL_ENABLED` | `true` on the grader deployment | Mounts `/api/eval/*`; the gateway returns 404 when not `"true"` |
-| `WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC secret for `X-Signature` |
-| Reservation TTL | 120 s | Lifetime of a HELD reservation |
-| Payment window / reservation grace | 600 s / 60 s | Pending-payment lock and inventory safety margin |
+| `EVAL_ENABLED` | `true` (grader deployment) | Mounts `/api/eval/*`; the gateway returns 404 when not `"true"` |
+| `WEBHOOK_SECRET`, `WEBHOOK_TOLERANCE_S` | `whsec_aiopen_r2_test`, 300 | HMAC secret and timestamp window for `X-Signature` |
+| `SECRETS_DIR` | `secrets` (`/run/secrets` in containers) | Location of keys from `gen_keys.py` |
+| `ACCESS_TOKEN_TTL_S`, `JWT_LEEWAY_S` | 86400, 30 | Access_Token lifetime and verification leeway |
+| `SERVICE_TOKEN_TTL_S`, `SERVICE_TOKEN_REUSE_S` | 300, 240 | Service_Token lifetime and cache reuse |
+| `ADMISSION_PASS_TTL_S` | 120 | Admission_Pass validity |
+| `RESERVATION_TTL_S` | 120 | Lifetime of a HELD reservation |
+| `PAYMENT_WINDOW_S`, `RESERVATION_GRACE_S` | 600, 60 | Pending-payment lock and inventory safety margin |
+| `RESERVE_MAX_QTY` | 10 | Max `qty` per reserve request (422 above) |
 | `QUEUE_BUDGET_MS` | 150 | Max wait for a DB connection or batch slot before 429 |
-| `MAX_IN_FLIGHT` | per service | Concurrency limit for mutating routes |
+| `MAX_IN_FLIGHT` | 512 (Compose may override per service) | Concurrency limit for mutating routes |
+| `RATE_LIMIT_USER_*`, `RATE_LIMIT_IP_*`, `RATE_LIMIT_LOGIN_IP_*` | 20/40, 5000/10000, 2/20 (rps/burst) | GCRA limits |
+| `BREAKER_FAILURE_RATIO`, `BREAKER_MIN_CALLS`, `BREAKER_WINDOW_S`, `BREAKER_OPEN_S` | 0.5, 20, 10, 5 | Checkout → inventory circuit breaker |
+| `INVENTORY_ATTACH_TIMEOUT_MS`, `PAYMENT_INTENT_TIMEOUT_MS` | 800, 300 | Synchronous call timeouts in checkout |
 | `L1_TTL_MS` | 1000 | Catalog in-process cache freshness |
-| `ADMISSION_RATE` | per Flash_Product | Waiting-room admissions per second |
+| `ADMISSION_RATE` | 50 | Waiting-room admissions per second per Flash_Product |
 | `NEAREST_RADIUS_KM` | 10 | Fulfilment_Router radius |
-| `MAX_SSE_CLIENTS` | per replica | SSE client cap |
+| `MAX_SSE_CLIENTS` | 2000 | SSE client cap per replica |
 | `ACCESS_LOG_SAMPLE` | 0.05 | Sampling of 2xx, 409 and 429 access logs |
 | `DECLINE_RATE` | 0.0 (0.1 for our load and chaos runs) | Payment_Mock decline fraction |
-| Webhook min / max delay | 0.5 s / 5 s | Payment_Mock delivery delay |
+| `WEBHOOK_MIN_DELAY_S`, `WEBHOOK_MAX_DELAY_S` | 0.5, 5 | Payment_Mock delivery delay |
 | `DROP_RATE`, `DUPLICATE_RATE`, `ERROR_RATE` | 0 | Payment_Mock fault injection |
-| `MAX_ATTEMPTS` | 8 | Webhook delivery retries |
-| `VELOCITY_TAU_S`, `LEAD_TIME_S`, `COVER_S`, `SAFETY_STOCK` | `VELOCITY_TAU_S=900`, others set in task 1.3 | Restock_Advisor |
+| `WEBHOOK_MAX_ATTEMPTS` | 8 | Webhook delivery retries |
+| `VELOCITY_TAU_S`, `LEAD_TIME_S`, `COVER_S`, `SAFETY_STOCK` | 900, 1800, 7200, 10 | Restock_Advisor |
 | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Gemini OpenAI-compatible endpoint, `gemini-flash-latest` | Ops_Copilot LLM |
 | `COPILOT_TZ` | `Asia/Kolkata` | Clock-time interpretation |
 | `OPS_API_KEY` | none | Operator bearer for `/api/ops/*`, `/mcp` and admin endpoints |
@@ -231,5 +241,5 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 ## Status
 
 - Day 1 in progress.
-- Done: 1.1 Git repository, `.gitignore`, `.gitattributes`, this file. 1.2 uv workspace, package skeletons and tool config.
-- Next: 1.3 `.env.example` and key generation.
+- Done: task 1 (repository bootstrap): 1.1 Git repository, `.gitignore`, `.gitattributes`, this file. 1.2 uv workspace, package skeletons and tool config. 1.3 `.env.example` and `scripts/gen_keys.py`.
+- Next: task 2 (`blinkut_common` foundations), starting with 2.1 settings, logging, problem details and correlation middleware.
