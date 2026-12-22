@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from pydantic import Field, field_validator
 
 from common.auth import AuthSettings
@@ -29,3 +31,10 @@ class InventoryApiSettings(InventorySettings, AuthSettings, InventoryRouteSettin
     """Settings of the inventory API process."""
 
     reserve_max_qty: int = Field(default=10, ge=1)
+    payment_window_s: int = Field(default=600, gt=0)
+    reservation_grace_s: int = Field(default=60, ge=0)
+
+    @property
+    def attach_hold(self) -> timedelta:
+        """Expiry of an attached reservation, counted from the attach call."""
+        return timedelta(seconds=self.payment_window_s + self.reservation_grace_s)
