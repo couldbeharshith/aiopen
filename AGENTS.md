@@ -99,7 +99,8 @@ services/<name>/                  one uv workspace package per service (src/ lay
 docker/python.Dockerfile          shared multi-stage image, ARG SERVICE
 docker-compose.yml                local stack; docker-compose.prod.yml and docker-compose.chaos.yml overrides
 deploy/caddy/                     Caddyfile
-deploy/postgres/                  postgresql.conf and init script
+deploy/postgres/                  postgresql.conf, init/ (roles and databases), migrate.sh (dbmate runner)
+deploy/redpanda/topics-init.sh    topic creation (keep in sync with common.events.TOPICS)
 deploy/grafana/                   provisioning and dashboards/flash-sale.json
 deploy/host/setup.sh, deploy/deploy.sh   VM setup and rollout
 deploy/helm/blinkut/              Helm chart
@@ -142,7 +143,7 @@ Planned commands. They become valid as the matching tasks land.
 | Hypothesis CI profile | `uv run pytest --hypothesis-profile=ci` (or `HYPOTHESIS_PROFILE=ci`) |
 | Run a service locally | `uv run inventory-api` (any entrypoint above; APIs listen on port 8000) |
 | Build one service image | `docker build -f docker/python.Dockerfile --build-arg SERVICE=inventory .` (run with `inventory-worker` as the command for the worker) |
-| Local stack | `docker compose up -d --wait` |
+| Local stack | `cp .env.example .env`, then `docker compose up -d --wait` (until task 4.9 wires services to the one-shots, `--wait` exits 1 after `migrate` and `topics-init` finish; use `up -d` and `docker compose ps -a`). Add `--profile operator` for redpanda-console. `docker compose down` keeps volumes; `-v` wipes them |
 | Production stack | `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait` |
 | Export contracts | `uv run scripts/export_contracts.py` |
 | Catalog replay | `docker compose exec catalog-projector python -m catalog.replay` |
@@ -191,7 +192,7 @@ Planned commands. They become valid as the matching tasks land.
 | Alloy OTLP | 4317 gRPC, 4318 HTTP |
 | Toxiproxy API | 8474 |
 
-Host port mappings for local development are defined in `docker-compose.yml` (task 3.1).
+Host port mappings for local development are defined in `docker-compose.yml` and bind to `127.0.0.1` only: Postgres 5432, Redis 6379, Redpanda 9092 (the external listener, advertised as `127.0.0.1:9092`; containers use `redpanda:9092`) and admin 9644, redpanda-console 8080.
 
 ## Env flags
 
@@ -267,4 +268,4 @@ Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`
 - Done: 2.7 `common.db` (`Database` pool: queue-budget acquire → 429 `OVERLOADED`, connection loss → 503 `DATABASE_UNAVAILABLE`, `transaction()`, `ping()`, orjson JSON codecs), `common.outbox` (`OutboxWriter`), `common.inbox` (`Inbox`); no service opens a database yet.
 - Done: 2.8 `common.kafka.producer` (`AIOProducer`: own asyncio wrapper over `confluent_kafka.Producer`, because the library's `confluent_kafka.aio.AIOProducer` rejects headers), `common.kafka.settings` (`KafkaSettings`), `common.relay` (`OutboxRelay`); no worker runs the relay yet.
 - Done: 2.9 `common.kafka.consumer` (`ConsumerRunner` with `Subscription` header pre-filters, per-partition ordered workers, transient retry with pause, 5 handler retries then `<topic>.dlq`, `create_consumer`; workers pass their `AIOProducer` as `dead_letters`; no worker runs a consumer yet).
-- Next: 3.1 Compose infrastructure.
+- Done: 3.1 `docker-compose.yml` infrastructure (Postgres, Redis, Redpanda, redpanda-console, `topics-init`, `migrate`, top-level secrets), `deploy/postgres/`, `deploy/redpanda/topics-init.sh`, empty `services/<name>/migrations/`. New `.env` keys for memory sizing: `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `REDIS_MAXMEMORY`, `REDPANDA_SMP`, `REDPANDA_MEMORY`.

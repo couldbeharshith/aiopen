@@ -1,0 +1,188 @@
+name: blinkut
+
+x-defaults: &defaults
+  restart: unless-stopped
+  ulimits:
+    nofile:
+      soft: 65535
+      hard: 65535
+  logging:
+    driver: json-file
+    options:
+      max-size: 20m
+      max-file: "5"
+
+x-one-shot: &one-shot
+  <<: *defaults
+  restart: "no"
+
+x-db-passwords: &db-passwords
+  INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?set INVENTORY_DB_PASSWORD in .env}
+  CHECKOUT_DB_PASSWORD: ${CHECKOUT_DB_PASSWORD:?set CHECKOUT_DB_PASSWORD in .env}
+  CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:?set CATALOG_DB_PASSWORD in .env}
+  PAYMENTS_DB_PASSWORD: ${PAYMENTS_DB_PASSWORD:?set PAYMENTS_DB_PASSWORD in .env}
+  NOTIFIER_DB_PASSWORD: ${NOTIFIER_DB_PASSWORD:?set NOTIFIER_DB_PASSWORD in .env}
+
+services:
+  postgres:
+    <<: *defaults
+    image: postgres:18.7
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-6GB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-16GB}
+    environment:
+      <<: *db-passwords
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8
+    shm_size: 1g
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./deploy/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - 127.0.0.1:5432:5432
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U postgres -d postgres]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+
+  redis:
+    <<: *defaults
+    image: redis:8.12.2-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - ""
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-2gb}
+      - --maxmemory-policy
+      - volatile-lru
+      - --maxclients
+      - "20000"
+    volumes:
+      - redis-data:/data
+    ports:
+      - 127.0.0.1:6379:6379
+    healthcheck:
+      test: [CMD-SHELL, redis-cli ping | grep -q PONG]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  redpanda:
+    <<: *defaults
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+    command:
+      - redpanda
+      - start
+      - --smp=${REDPANDA_SMP:-2}
+      - --memory=${REDPANDA_MEMORY:-4G}
+      - --reserve-memory=0M
+      - --overprovisioned
+      - --default-log-level=info
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://127.0.0.1:9092
+      - --rpc-addr=0.0.0.0:33145
+      - --advertise-rpc-addr=redpanda:33145
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    ports:
+      - 127.0.0.1:9092:19092
+      - 127.0.0.1:9644:9644
+    healthcheck:
+      test: [CMD-SHELL, "rpk cluster health | grep -qE 'Healthy:.+true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  redpanda-console:
+    <<: *defaults
+    image: docker.redpanda.com/redpandadata/console:v3.15.0
+    profiles: [operator]
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      REDPANDA_ADMINAPI_ENABLED: "true"
+      REDPANDA_ADMINAPI_URLS: http://redpanda:9644
+    ports:
+      - 127.0.0.1:8080:8080
+    healthcheck:
+      test: [CMD-SHELL, wget -qO- http://localhost:8080/admin/health | grep -q isHttpOk]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  topics-init:
+    <<: *one-shot
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+    entrypoint: [bash, /scripts/topics-init.sh]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      REDPANDA_ADMIN_HOSTS: redpanda:9644
+    volumes:
+      - ./deploy/redpanda/topics-init.sh:/scripts/topics-init.sh:ro
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  migrate:
+    <<: *one-shot
+    image: ghcr.io/amacneil/dbmate:2.39.0
+    entrypoint: [/bin/sh, /scripts/migrate.sh]
+    environment:
+      <<: *db-passwords
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    volumes:
+      - ./deploy/postgres/migrate.sh:/scripts/migrate.sh:ro
+      - ./services/inventory/migrations:/migrations/inventory:ro
+      - ./services/checkout/migrations:/migrations/checkout:ro
+      - ./services/catalog/migrations:/migrations/catalog:ro
+      - ./services/payment_mock/migrations:/migrations/payments:ro
+      - ./services/notifier/migrations:/migrations/notifier:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  redis-data:
+  redpanda-data:
+
+secrets:
+  jwks.json:
+    file: ./secrets/jwks.json
+  identity.pem:
+    file: ./secrets/identity.pem
+  admission-pass.key:
+    file: ./secrets/admission-pass.key
+  service-inventory.pem:
+    file: ./secrets/service-inventory.pem
+  service-checkout.pem:
+    file: ./secrets/service-checkout.pem
+  service-catalog.pem:
+    file: ./secrets/service-catalog.pem
+  service-payment-mock.pem:
+    file: ./secrets/service-payment-mock.pem
+  service-notifier.pem:
+    file: ./secrets/service-notifier.pem
+  service-ops-copilot.pem:
+    file: ./secrets/service-ops-copilot.pem

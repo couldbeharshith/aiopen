@@ -348,7 +348,7 @@ Every service is a uv workspace package under `services/<name>/` with a `src/` l
 | `jwks.json` | Public keys as OKP/Ed25519 JWKs with `kid`, `alg` `EdDSA`, `use` `sig` | every verifier |
 | `admission-pass.key` | Random HMAC secret (32 bytes, URL-safe base64) | inventory (Admission_Pass signing and verification) |
 
-Services read them from `SECRETS_DIR` (`/run/secrets` in containers). Compose is planned to mount each container only the files it needs.
+Services read them from `SECRETS_DIR` (`/run/secrets` in containers). `docker-compose.yml` (task 3.1) declares every file as a top-level Compose secret named after the file (`jwks.json`, `identity.pem`, `admission-pass.key`, `service-<name>.pem`), so a container that lists a secret sees it at `/run/secrets/<file>`. No container mounts one yet; each application container will list only the files it needs when its task wires it in. Compose mounts file secrets as read-only bind mounts with the host file's permissions, so the files must be readable by the image user (UID 10001).
 
 Tokens (built in `common.auth`, task 2.3; no service uses them yet):
 
@@ -386,6 +386,8 @@ Tokens (built in `common.auth`, task 2.3; no service uses them yet):
 | `inventory.commands.v1` | 24 | `store_id:product_id` | 7 days | checkout |
 | `checkout.orders.v1` | 12 | `order_id` | 30 days | checkout |
 | `<topic>.dlq` | 3 | original key | 30 days | consumers |
+
+The one-shot `topics-init` container (task 3.1, `deploy/redpanda/topics-init.sh`) creates these eight topics in the local stack with replication factor 1: `cleanup.policy=delete` and `retention.ms` of 30 or 7 days, and `compact,delete` for `inventory.catalog.v1`. It also turns off `auto_create_topics_enabled`, so a producer that names an unknown topic fails instead of creating one with default settings. Re-runs re-apply retention and cleanup policy to existing topics. They never change a partition count, because that would remap keys to partitions and break per-key order; a mismatch is only logged as a warning. The script's list must match `common.events.TOPICS`.
 
 Built in `common.events` (task 2.5). Nothing produces or consumes these events yet; the outbox writer, relay and consumer runner are built (tasks 2.7, 2.8, 2.9) but no service runs them.
 
@@ -536,6 +538,30 @@ docker build -f docker/python.Dockerfile --build-arg SERVICE=inventory .
 - **Size:** about 136 MB of virtual environment on top of the slim base for `inventory`; the largest packages are granian, uvloop, cryptography, asyncpg and librdkafka (bundled in confluent-kafka).
 - **`.dockerignore`** keeps `.git`, `.kiro/`, `temp/`, `agent_temp/`, `.env*`, `secrets/`, key files, virtual environments, Python and tool caches, `web/` build output and load and chaos results out of the build context. Keys are never baked into images; Compose will mount them.
 
+### Local infrastructure (Compose, task 3.1)
+
+`docker-compose.yml` (project name `blinkut`) runs the data stores and the one-shot setup containers. Application services, the gateway, observability and Toxiproxy are added by later tasks; `docker-compose.prod.yml` will set replicas and CPU limits.
+
+| Service | Image | Host port (127.0.0.1 only) | Notes |
+|---|---|---|---|
+| `postgres` | `postgres:18.7` | 5432 | Volume `postgres-data` at `/var/lib/postgresql` (the Postgres 18 image keeps `PGDATA` in `18/docker` below it); `shm_size` 1 GB |
+| `redis` | `redis:8.12.2-alpine` | 6379 | Volume `redis-data`; AOF with `appendfsync everysec`, no RDB snapshots; `maxmemory` `REDIS_MAXMEMORY` (2 GB) with `volatile-lru`, so only keys with a TTL are evicted; `maxclients` 20000 |
+| `redpanda` | `redpandadata/redpanda:v26.3.2` | 9092 (Kafka), 9644 (admin) | Volume `redpanda-data`; single broker, `--smp REDPANDA_SMP` (2), `--memory REDPANDA_MEMORY` (4G), `--reserve-memory 0M`, `--overprovisioned` |
+| `redpanda-console` | `redpandadata/console:v3.15.0` | 8080 | Profile `operator` only (`docker compose --profile operator up -d`) |
+| `topics-init` | Redpanda image running `rpk` | none | One-shot; see [Event delivery](#event-delivery-outbox-relay-consumers) |
+| `migrate` | `ghcr.io/amacneil/dbmate:2.39.0` | none | One-shot, after `postgres` is healthy |
+
+- **Defaults for every container** (YAML anchor `x-defaults`): `restart: unless-stopped` (one-shots `"no"`), `nofile` ulimit 65535 soft and hard, `json-file` logs capped at 5 × 20 MB.
+- **Health checks:** Postgres `pg_isready` over TCP on 127.0.0.1 (the entrypoint's temporary init server listens only on the Unix socket, so the check stays red until init scripts finish), Redis `redis-cli ping`, Redpanda `rpk cluster health`, console `/admin/health`.
+- **Kafka listeners:** containers use `internal://redpanda:9092`; the host port 9092 maps to the `external` listener (container port 19092), advertised as `127.0.0.1:9092`, so tools on the host can connect.
+- **Postgres roles and databases:** `deploy/postgres/init/01-service-databases.sh` runs once on an empty volume. For each of `inventory`, `checkout`, `catalog`, `payments` and `notifier` it creates a login role and a database of the same name owned by that role, and revokes `CONNECT` and `TEMPORARY` from `PUBLIC`, so a service role can reach only its own database. Passwords come from `INVENTORY_DB_PASSWORD` … `NOTIFIER_DB_PASSWORD` and are passed to `psql` as variables, never spliced into SQL text. Changing a password later needs `ALTER ROLE`; the script does not run again. initdb uses UTF-8 with the builtin `C.UTF-8` locale; data checksums are on (the Postgres 18 default).
+- **Postgres tuning:** `deploy/postgres/postgresql.conf` is loaded with `-c config_file=...`: `max_connections` 300, `wal_compression` lz4, `synchronous_commit` on, `checkpoint_timeout` 15 min, `max_wal_size` 8 GB, `random_page_cost` 1.1, `track_io_timing` on, `work_mem` 16 MB, `maintenance_work_mem` 512 MB, `effective_io_concurrency` 200, `idle_in_transaction_session_timeout` 60 s (a stuck client cannot hold SKU row locks for long), UTC time zone, slow statements over 500 ms and lock waits logged. `shared_buffers` and `effective_cache_size` come from `POSTGRES_SHARED_BUFFERS` (6 GB) and `POSTGRES_EFFECTIVE_CACHE_SIZE` (16 GB) on the command line.
+- **Migrations:** `deploy/postgres/migrate.sh` runs `dbmate --no-dump-schema --wait migrate` once per database, connecting as the owning role, so every table belongs to its service's role. Folders map as `services/<name>/migrations` → database `<name>`, except `services/payment_mock/migrations` → `payments`; `ops_copilot` has no database. A folder without `*.sql` files is skipped. All five folders exist and are empty until the service tasks add migrations. Later application services will depend on `migrate` and `topics-init` with `condition: service_completed_successfully`.
+- **Secrets:** declared at the top level (see [Authentication and keys](#authentication-and-keys)); none of the infrastructure containers mounts one.
+- **Required configuration:** the six Postgres passwords are interpolated with `${VAR:?}`, so `docker compose` stops with a clear message when `.env` is missing. Copy `.env.example` to `.env` first.
+- **Known gap until task 4.9:** `docker compose up -d --wait` exits with status 1 after the one-shot containers finish, because nothing depends on them yet. Compose accepts a finished one-shot only when another service waits for it with `service_completed_successfully`. Until then, use `docker compose up -d` and `docker compose ps -a`.
+- **Image sizes on disk:** `postgres:18.7` 676 MB, `redpanda` 574 MB, `console` 262 MB, `redis` 183 MB, `dbmate` 136 MB (as reported by Docker Desktop).
+
 ## Shared library `common` (`libs/common`)
 
 Package `common`, imported as `common`. It pins every runtime dependency exactly (`libs/common/pyproject.toml`); services depend only on `common`.
@@ -582,13 +608,16 @@ libs/common/                      shared library (src/common)                   
 services/<name>/                  one uv package per service, src/ layout             built (skeleton)
   src/<pkg>/api/main.py           create_app(...) app + run() entrypoint              built (health only)
   src/<pkg>/worker|projector/     worker entrypoint                                   built (stub exits)
-  migrations/                     dbmate SQL per service database                     planned
+  migrations/                     dbmate SQL per service database                     built (empty)
 scripts/gen_keys.py               key and JWKS generation                             built
 scripts/export_contracts.py, smoke.py                                                 planned
 docker/python.Dockerfile          shared multi-stage image, ARG SERVICE (and APP)     built
 .dockerignore                     keeps secrets, .env, .kiro, venvs, caches out       built
-docker-compose*.yml               local, prod and chaos stacks                        planned
-deploy/                           caddy, postgres, grafana, host setup, helm chart    planned
+docker-compose.yml                local stack: data stores, topics-init, migrate     built (infrastructure)
+docker-compose.prod.yml, .chaos.yml  production and chaos overrides                   planned
+deploy/postgres/                  postgresql.conf, init/ roles script, migrate.sh     built
+deploy/redpanda/topics-init.sh    topic creation from the event catalog               built
+deploy/                           caddy, grafana, host setup, helm chart              planned
 loadtest/, chaos/                 k6 scripts and chaos scripts with results           planned
 docs/                             exported OpenAPI, event schemas, AsyncAPI           planned
 web/                              Next.js Web_UI                                      planned
@@ -655,6 +684,12 @@ Each entry gives the decision, the reason and the cost accepted.
 38. **The consumer runner's poll loop is the only caller of the consumer; partition workers only record completed offsets and retry state.** librdkafka serializes consumer calls from different threads, so a worker calling `store_offsets` could wait behind a blocking `consume` or deadlock with a rebalance callback that waits for that worker. The poll loop keeps polling while a partition retries, so the group never evicts the consumer during a database outage. Cost: offsets are stored up to one poll interval (200 ms) after the handler finished; a crash in that window only redelivers messages the Inbox or version guard already dedupes. (Task 2.9)
 39. **Handler retries back off from 50 ms doubling with a 1.6 s cap; with the default 5 retries the delays are 50, 100, 200, 400 and 800 ms.** This reads the design's "5 retries (50 ms → 1.6 s)" as base and cap; `x-attempts` counts handler calls (6 before a DLQ). Transient errors use a separate jittered backoff (100 ms to 5 s) and never count as attempts. (Task 2.9)
 40. **The runner takes its DLQ publisher as a protocol (`DeadLetterProducer`) matching `AIOProducer.produce`, not a concrete producer.** Workers pass the process's shared `AIOProducer`, and brokerless tests pass a fake. The same goes for the consumer (`KafkaConsumer` protocol, satisfied by `AIOConsumer`), so the per-partition scheduling can be tested without Redpanda. (Task 2.9)
+41. **Compose publishes infrastructure ports on 127.0.0.1 only.** Docker publishes ports through its own iptables rules, which bypass host firewalls such as ufw, so binding all interfaces would expose Postgres, Redis and Redpanda on the VM. Cost: other machines cannot reach them; use an SSH tunnel. (Task 3.1)
+42. **The Postgres cluster uses the builtin `C.UTF-8` locale.** Text comparison and `ORDER BY` follow code point order, the same order as Python's `str` comparison, so SKU lock order sorted in Python or in SQL agrees, and indexes do not depend on glibc collation versions. Cost: no language-aware sorting of names. (Task 3.1)
+43. **Topic auto-creation is off, and `topics-init` never changes partition counts.** A typo in a topic name fails at once instead of creating a one-partition topic with default retention. Adding partitions would remap keys and break per-SKU order, so it stays a deliberate operator action. (Task 3.1)
+44. **One `migrate` container applies dbmate to every database, connecting as each database's owning role.** Tables belong to the service role without `GRANT` scripts, and one `service_completed_successfully` dependency gates all services. Cost: role passwords go into connection URLs and must use URL-safe characters. (Task 3.1)
+45. **Memory sizing (`POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `REDIS_MAXMEMORY`, `REDPANDA_SMP`, `REDPANDA_MEMORY`) comes from `.env`, with VM values as defaults.** One Compose file serves the 32 GB VM and smaller laptops. The other Postgres settings live in `postgresql.conf`. (Task 3.1)
+46. **Redis uses AOF with `appendfsync everysec` and `volatile-lru` eviction.** Waiting-room state survives a Redis restart with at most about 1 s of writes lost, and keys without a TTL are never evicted; when memory is full, writes to them fail instead. Cache and rate-limit keys carry TTLs and are evicted first. (Task 3.1)
 
 Known limits at 10x: hot-row commit latency on one SKU (next step: split stock into buckets), single Postgres and single broker, one outbox relay leader per service, and Python CPU on the reserve path.
 
@@ -677,14 +712,15 @@ Known limits at 10x: hot-row commit latency on one SKU (next step: split stock i
 | 2.8 | `common.kafka.producer` (`AIOProducer` with the idempotent `acks=all` lz4 config and per-message delivery futures), `common.kafka.settings` (`KafkaSettings`) and `common.relay` (`OutboxRelay`: advisory-lock leadership, batches of 1,000 in id order, delete after ack, acknowledged-prefix retry, `outbox_backlog` and `outbox_publish_latency_seconds`). Library code only; no worker runs the relay yet |
 | 2.9 | `common.kafka.consumer`: `create_consumer` (`AIOConsumer` with manual offset store), `ConsumerRunner` (one poll loop, per-partition worker tasks in offset order, header pre-filter, transient retries with partition pause, 5 handler retries then `<topic>.dlq` with `x-*` error headers, validation errors to the DLQ at once, backpressure by pause and resume, revoke handling, correlation and trace context from headers, `consumer_events_total`, `consumer_handle_seconds`, `consumer_lag`). Library code only; no worker runs a consumer yet |
 | 3.2 | `docker/python.Dockerfile`: shared multi-stage image (`ARG SERVICE`, optional `ARG APP`), uv builder with `uv sync --frozen --no-dev --package`, non-editable install with compiled bytecode, `python:3.13-slim-bookworm` runtime as non-root UID 10001, `CMD` running the package's console script; `.dockerignore` |
+| 3.1 | `docker-compose.yml` with Postgres 18.7, Redis 8.12, a single Redpanda 26.3 broker, redpanda-console (profile `operator`), one-shot `topics-init` and `migrate`; health checks, `nofile` 65535, capped logs, named volumes, loopback-only host ports, top-level secrets for every key file. `deploy/postgres/` (`postgresql.conf`, `init/01-service-databases.sh` for the five roles and databases, `migrate.sh`), `deploy/redpanda/topics-init.sh` (eight topics, auto-creation off), empty `services/<name>/migrations/` folders. Verified locally: stack healthy, topics and retention as listed, roles isolated, dbmate applies a migration as the owning role |
 
-No business routes, database schemas, event producers or consumers, workers, Compose stack or deployment exist yet. The image builds and starts the API apps under Granian with health endpoints and `/metrics` on port 9000.
+No business routes, database schemas, event producers or consumers, workers or deployment exist yet. The image builds and starts the API apps under Granian with health endpoints and `/metrics` on port 9000. The Compose stack runs only the data stores and the one-shot setup containers; no application service is wired into it.
 
 ### Planned
 
 Everything else in this document, in task order:
 
-- Day 1: Compose infrastructure; Inventory_Service; CI.
+- Day 1: Inventory_Service; CI.
 - Day 2: Payment_Mock, Checkout_Service, Catalog_Service, Notification_Worker, local gateway routing.
 - Day 3: spike protection, observability stack, contract docs, k6 suite, production Compose, TLS gateway and first VM deployment.
 - Day 4: Ops_Copilot, DLQ tooling, festival seeding, Fulfilment_Router, Restock_Advisor, chaos suite, Helm chart, Web_UI, full deployment with load and chaos runs, README.
@@ -707,3 +743,4 @@ One entry per completed task, newest last.
 - **3.2** (2026-12-22): Added the shared multi-stage `docker/python.Dockerfile` (uv 0.8.4 builder, non-editable install with compiled bytecode, slim non-root runtime, `SERVICE` and `APP` build args selecting the console script) and `.dockerignore`.
 - **2.8** (2026-12-22): Added the Kafka producer (`common.kafka.producer.AIOProducer`, our own asyncio wrapper because the library's async producer rejects headers), `KafkaSettings` and the outbox relay (`common.relay.OutboxRelay`: advisory-lock leader reading and deleting on its lock connection, delete after ack, acknowledged-prefix retry, backlog and publish-latency metrics).
 - **2.9** (2026-12-22): Added the consumer runner (`common.kafka.consumer`): one poll loop owning the `AIOConsumer` with manual offset store, per-partition worker tasks in offset order, header pre-filter, transient retries with partition pause, handler retries then `<topic>.dlq`, backpressure, revoke handling, context restore from headers and the `consumer_*` metrics. The DLQ producer and the consumer are injected through protocols, so tests need no broker.
+- **3.1** (2026-12-22): Added `docker-compose.yml` with Postgres 18, Redis 8, a single Redpanda broker, redpanda-console (operator profile) and the one-shot `topics-init` and `migrate` containers; `deploy/postgres/` (tuned `postgresql.conf`, one role and database per service, dbmate runner) and `deploy/redpanda/topics-init.sh`. Host ports bind to 127.0.0.1, topic auto-creation is off, the cluster uses the builtin `C.UTF-8` locale, and memory sizing comes from new `.env` keys.
