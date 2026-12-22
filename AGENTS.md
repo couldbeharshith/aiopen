@@ -1,0 +1,219 @@
+# AGENTS.md: Blinkut Flash Sale
+
+## Project overview
+
+Blinkut runs 500 dark stores and drops 50,000 units of 20 hot products at 20:00 on festival night. This repo rebuilds the flash-sale backend so it survives the spike with zero oversell, checkout that holds at 3,000+ requests per second, and app stock that lags the shelves by seconds.
+
+- Python 3.13 monorepo of six services (FastAPI, Pydantic v2, Granian with uvloop, orjson, asyncpg, no ORM).
+- Postgres 18 is the source of truth (one database and role per service). Redis 8 holds cache, rate limits and the waiting room. Redpanda (Kafka API) carries all events, written through a transactional outbox.
+- Caddy is the TLS gateway. Everything runs with Docker Compose on one Azure VM (`Standard_D8as_v5`, Ubuntu 24.04) behind a DuckDNS hostname.
+- The Next.js Web_UI (`web/`, TypeScript, Bun, Tailwind) is deployed on Vercel.
+- Spec: `.kiro/specs/blinkut-flash-sale/` (`requirements.md`, `design.md`, `tasks.md`). The design is the reference for every detail summarized here.
+- `.kiro/` (spec included) is local-only and gitignored. Never stage or commit it; if it lands in the index, remove it with `git rm -r --cached .kiro` and keep the files on disk.
+
+The hackathon HTTP contract is fixed and must not change:
+
+- `GET /api/stores/:storeId/products`
+- `POST /api/cart/reserve`
+- `POST /api/checkout` with an `Idempotency-Key` header
+- `POST /api/payments/webhook` with `X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`
+- `GET /api/orders/:id`
+- `POST /api/eval/setup`
+- Webhook secret on the deployment: `whsec_aiopen_r2_test` (the only secret allowed in the repo).
+
+## Git and project workflow
+
+- Always use Git for project work.
+- Treat `./temp/` as the user's scratchpad. Add `/temp/` to the project's `.gitignore` and exclude it from all searches, reads, and edits.
+- Keep the project's `AGENTS.md` current as the project changes.
+- Never run `git commit` or `git push` by default. The user reviews and commits by hand. `git pull` is allowed. If the task requires a commit or push, ask the user before starting code work.
+- When the user explicitly asks you to make commits along the way or maintain Git history, make a series of meaningful commits. That request authorizes commits. Get separate permission to push.
+- Keep commit messages under 15 words. Aim for 7 words or fewer.
+- Add tests only if the user asks. You may ask about tests before starting a coding session.
+- Keep comments minimal. Use descriptive names and clean, readable, well-formatted code in every language.
+- Ask before writing change documentation. If approved, update an existing Markdown file or the project's `AGENTS.md` instead of creating a new Markdown file for each change. Maintain the project's `AGENTS.md` as instructed above.
+
+## Technology and tooling
+
+- Python: Use `uv` for dependency management. Keep `pyproject.toml` complete and current.
+- Node versions: fnm is available. switch to any if needed but ask for permission before downloading new verions and state why needed.
+- JS/TS: Use Bun for packages and scripts. Always prefer TypeScript unless the user says otherwise.
+- New frontends: Use the latest Next.js unless the user says otherwise. New backend APIs: Use FastAPI.
+- Prefer a monorepo unless the user says otherwise.
+- When using CLI scaffolding such as `bunx` or `npx`, pass all options as flags and run noninteractively. Ask the user about choices first when needed.
+- Docker: Use multi-stage builds and small base images. Minimize image sizes. For multiple containers, use Dockerfiles and a `docker-compose.yml`. Remove images created or pulled solely for one-off testing when they are no longer needed.
+- Ask permission before downloading any large file, model, software, or library. Always ask before a download expected to exceed 200 MB. This limit can be ignored for libraries and frameworks. This rule is only for large downloads of models, assets etc. media.
+- Keep `.gitignore` and `.env.example` in sync with changes.
+- Use gitignored `./agent_temp/` for agent scratch files, temporary scripts, and data. Clean up your temporary files when finished to prevent clutter and unnecessary disk use.
+
+## Service map
+
+| Service (package) | Containers | Owns |
+|---|---|---|
+| Inventory (`services/inventory`) | `inventory-api` ×3, `inventory-worker` ×2 | Stock per store and product (source of truth), reservations, `POST /api/cart/reserve`, eval hooks, demo login, waiting room, internal attach. Worker: outbox relay, expiry sweeper, command consumer, admission ticker. |
+| Checkout (`services/checkout`) | `checkout-api` ×2, `checkout-worker` ×2 | Orders, `POST /api/checkout`, `POST /api/payments/webhook`, `GET /api/orders/:id`, checkout saga. Worker: outbox relay, saga consumer, saga action runner. |
+| Catalog (`services/catalog`) | `catalog-api` ×2, `catalog-projector` ×1 | CQRS read model, `GET /api/stores/:storeId/products` (L1 + Redis cache, ETag), SSE stock stream, replay command. |
+| Payment_Mock (`services/payment_mock`) | `payment-mock` ×1 | Payment intents, cancel, refunds, delayed signed webhooks with fault injection. |
+| Notifier (`services/notifier`) | `notifier` ×1 | Notifications from order and expiry events, `GET /api/notifications`, Restock_Advisor. |
+| Ops_Copilot (`services/ops_copilot`) | `ops-copilot` ×1 | `POST /api/ops/ask`, DLQ admin API, MCP server at `/mcp`. |
+| Shared (`libs/blinkut-common`, package `blinkut_common`) | none | Settings, logging, metrics, tracing, problem details, auth, Postgres pool, outbox and inbox, Kafka producer and consumer runner, rate limits, resilience, event models, webhooks, DLQ. |
+
+Infrastructure containers: `gateway` (Caddy), `postgres` (databases `inventory`, `checkout`, `catalog`, `payments`, `notifier`), `redis`, `redpanda`, `redpanda-console` (operator profile), one-shot `migrate` (dbmate) and `topics-init` (rpk), observability (`prometheus`, `loki`, `tempo`, `alloy`, `grafana`, `postgres-exporter`, `redis-exporter`, `cadvisor`), `toxiproxy` (chaos profile).
+
+Synchronous calls between services are limited to checkout → inventory attach and checkout → payment-mock. Everything else goes through Redpanda.
+
+### Gateway routing
+
+| Path | Upstream |
+|---|---|
+| `/api/stores/*/restock-suggestions` | `notifier` |
+| `/api/stores/*` | `catalog-api` |
+| `/api/cart/*`, `/api/eval/*`, `/api/auth/*`, `/api/waiting-room/*` | `inventory-api` |
+| `/api/checkout`, `/api/payments/webhook`, `/api/orders/*` | `checkout-api` |
+| `/api/notifications` | `notifier` |
+| `/api/ops/*`, `/mcp` | `ops-copilot` |
+| `/grafana/*` | `grafana` (basic auth when `OPS_DASHBOARD_PASSWORD` is set) |
+| `/docs/{service}`, `/openapi/{service}.json` | the service's FastAPI docs |
+| `/internal/*` | 404, never routed |
+| `/api/eval/*` while `EVAL_ENABLED != "true"` | 404 |
+
+## Repo layout
+
+Planned layout. Paths appear as their tasks land.
+
+```text
+.kiro/specs/blinkut-flash-sale/   spec: requirements, design, tasks (local-only, gitignored)
+libs/blinkut-common/              shared library (src/blinkut_common)
+services/<name>/                  one uv workspace package per service (src/ layout, migrations/ for dbmate SQL)
+docker/python.Dockerfile          shared multi-stage image, ARG SERVICE
+docker-compose.yml                local stack; docker-compose.prod.yml and docker-compose.chaos.yml overrides
+deploy/caddy/                     Caddyfile
+deploy/postgres/                  postgresql.conf and init script
+deploy/grafana/                   provisioning and dashboards/flash-sale.json
+deploy/host/setup.sh, deploy/deploy.sh   VM setup and rollout
+deploy/helm/blinkut/              Helm chart
+scripts/                          gen_keys.py, export_contracts.py, smoke.py
+loadtest/                         k6 scripts (smoke.js, hammer.js, flash.js), runners, results/
+chaos/                            chaos scripts and results/
+docs/                             openapi/, events/*.schema.json, asyncapi.yaml
+web/                              Next.js Web_UI
+README.md, ARCHITECTURE.md        grader-facing docs
+```
+
+## Commands
+
+Planned commands. They become valid as the matching tasks land.
+
+| Purpose | Command |
+|---|---|
+| Install Python deps | `uv sync` |
+| Generate keys into `secrets/` | `uv run scripts/gen_keys.py` |
+| Lint and format check | `uv run ruff check .` and `uv run ruff format --check .` |
+| Type check | `uv run pyright` |
+| All tests | `uv run pytest` |
+| Test subsets | `uv run pytest -m unit`, `-m property`, `-m integration` (integration uses testcontainers and needs Docker) |
+| Hypothesis CI profile | `uv run pytest --hypothesis-profile=ci` |
+| Local stack | `docker compose up -d --wait` |
+| Production stack | `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait` |
+| Export contracts | `uv run scripts/export_contracts.py` |
+| Catalog replay | `docker compose exec catalog-projector python -m catalog.replay` |
+| DLQ tool | `python -m blinkut_common.dlq list` and `python -m blinkut_common.dlq replay` |
+| Load test | k6 from the `grafana/k6` Docker image via the runner scripts in `loadtest/` (PowerShell and Bash) |
+| Deployed smoke | `uv run scripts/smoke.py` |
+| Web_UI | `bun install`, `bun run dev`, `bun run lint`, `bun run build` in `web/` |
+
+## Conventions
+
+- Error responses are RFC 9457 problem details: `{type, title, status, detail, code, correlation_id}`.
+- Middleware is pure ASGI, never `BaseHTTPMiddleware`.
+- Request handlers never publish to Kafka. Events go to the service's `outbox` table in the same transaction as the state change. A ruff banned-import rule enforces this in `api` packages.
+- Consumers dedupe through the `inbox` table (or version guards in the catalog projector) inside the side-effect transaction, and store offsets only after commit.
+- Money is integer paise. Timestamps are `timestamptz`. IDs are UUIDv7 unless noted. `order_id = uuid5(ORDER_NAMESPACE, reservation_id)`.
+- Lock order is always reservation rows before SKU rows, SKU rows sorted by `(store_id, product_id)`.
+- Logs are JSON lines via structlog with `timestamp`, `level`, `service`, `event`, `correlation_id`, `trace_id`, `span_id`. Metrics use route templates, never raw paths.
+- Migrations are plain SQL run by dbmate, one folder per service database.
+- Tests: pytest, pytest-asyncio, Hypothesis, testcontainers. Property tests are named `test_property_<n>_<slug>` and map one-to-one to the design's Correctness Properties.
+- Secrets live in `.env` and `secrets/`, both gitignored. Every configuration key is listed in `.env.example`.
+- `.gitattributes` forces LF for `*.sh`, `*.sql` and `*.lua` so they run inside Linux containers.
+- Local k6 and chaos output goes to `loadtest/results/local/` and `chaos/results/local/` (gitignored). Deployment results in `loadtest/results/` and `chaos/results/` are committed.
+- Commits: the user authorizes commits per task in this project. One small commit per finished subtask, staged by name. Pushes to `origin` (`https://github.com/couldbeharshith/aiopen.git`, branch `main`) need explicit permission.
+
+## Ports
+
+| Component | Port |
+|---|---|
+| `gateway` (Caddy) | 80, 443 (only ports exposed publicly) |
+| Every Python service HTTP | 8000 in the container |
+| Every Python process `/metrics` | 9000 |
+| Postgres | 5432 |
+| Redis | 6379 |
+| Redpanda Kafka API | 9092 (admin 9644) |
+| redpanda-console | 8080 |
+| Grafana | 3000 (public only via `/grafana/*`) |
+| Prometheus | 9090 |
+| Loki | 3100 |
+| Tempo | 3200 |
+| Alloy OTLP | 4317 gRPC, 4318 HTTP |
+| Toxiproxy API | 8474 |
+
+Host port mappings for local development are defined in `docker-compose.yml` (task 3.1).
+
+## Env flags
+
+The authoritative list with defaults is `.env.example` (task 1.3). Key flags from the design:
+
+| Key | Default | Effect |
+|---|---|---|
+| `EVAL_ENABLED` | `true` on the grader deployment | Mounts `/api/eval/*`; the gateway returns 404 when not `"true"` |
+| `WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | HMAC secret for `X-Signature` |
+| Reservation TTL | 120 s | Lifetime of a HELD reservation |
+| Payment window / reservation grace | 600 s / 60 s | Pending-payment lock and inventory safety margin |
+| `QUEUE_BUDGET_MS` | 150 | Max wait for a DB connection or batch slot before 429 |
+| `MAX_IN_FLIGHT` | per service | Concurrency limit for mutating routes |
+| `L1_TTL_MS` | 1000 | Catalog in-process cache freshness |
+| `ADMISSION_RATE` | per Flash_Product | Waiting-room admissions per second |
+| `NEAREST_RADIUS_KM` | 10 | Fulfilment_Router radius |
+| `MAX_SSE_CLIENTS` | per replica | SSE client cap |
+| `ACCESS_LOG_SAMPLE` | 0.05 | Sampling of 2xx, 409 and 429 access logs |
+| `DECLINE_RATE` | 0.0 (0.1 for our load and chaos runs) | Payment_Mock decline fraction |
+| Webhook min / max delay | 0.5 s / 5 s | Payment_Mock delivery delay |
+| `DROP_RATE`, `DUPLICATE_RATE`, `ERROR_RATE` | 0 | Payment_Mock fault injection |
+| `MAX_ATTEMPTS` | 8 | Webhook delivery retries |
+| `VELOCITY_TAU_S`, `LEAD_TIME_S`, `COVER_S`, `SAFETY_STOCK` | `VELOCITY_TAU_S=900`, others set in task 1.3 | Restock_Advisor |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Gemini OpenAI-compatible endpoint, `gemini-flash-latest` | Ops_Copilot LLM |
+| `COPILOT_TZ` | `Asia/Kolkata` | Clock-time interpretation |
+| `OPS_API_KEY` | none | Operator bearer for `/api/ops/*`, `/mcp` and admin endpoints |
+| `OPS_DASHBOARD_PASSWORD` | unset | Grafana basic auth at the gateway |
+| `PUBLIC_HOSTNAME`, `ACME_EMAIL` | none | Caddy TLS site |
+| `ALLOWED_ORIGINS` | Vercel URL | CORS at the gateway |
+| `NEXT_PUBLIC_API_BASE_URL` | DuckDNS API host | Web_UI API base |
+
+## Event catalog summary
+
+Every event is wrapped in an envelope: `id` (UUIDv7), `type`, `source`, `time`, `correlation_id`, `causation_id`, `aggregate_id`, `aggregate_version`, `schema_version`, `data`. Kafka headers: `event_type`, `event_id`, `correlation_id`, `traceparent`, `schema_version`, `has_order` (inventory events only). Every inventory event carries a full stock snapshot `{total, available, held, confirmed, version, epoch}`.
+
+| Topic | Partitions | Key | Retention | Producer | Events |
+|---|---|---|---|---|---|
+| `inventory.events.v1` | 24 | `store_id:product_id` | 30 days | inventory | `reservation.created`, `reservation.confirmed`, `reservation.released`, `reservation.expired`, `reservation.confirm_failed`, `stock.adjusted` |
+| `inventory.catalog.v1` | 6 | `store:<id>` or `product:<id>` | compact + 30 days | inventory | `store.upserted`, `product.upserted` |
+| `inventory.commands.v1` | 24 | `store_id:product_id` | 7 days | checkout | `inventory.confirm_reservation`, `inventory.release_reservation` |
+| `checkout.orders.v1` | 12 | `order_id` | 30 days | checkout | `order.created`, `order.confirmed`, `order.failed`, `order.expired`, `order.refunded` |
+| `<topic>.dlq` | 3 | original key | 30 days | consumers | original message plus `x-error`, `x-consumer`, `x-attempts`, `x-original-*` headers |
+
+Consumer groups: `inventory-commands`, checkout saga consumer, `catalog-projector`, `notifier`, `restock`.
+
+## Day-by-day plan
+
+Full task list with requirement links: `.kiro/specs/blinkut-flash-sale/tasks.md`.
+
+- **Day 1:** repo bootstrap (Git, uv workspace, `.env.example`, key generation); `blinkut_common` foundations (settings, logging, problem details, metrics, health, app factory, tokens, event envelope and registry, Postgres helpers, outbox, inbox, relay, consumer runner); Compose infrastructure and shared Dockerfile; Inventory_Service (migrations, `reserve_batch`, transitions, SKU batcher, reserve, eval hooks, demo login, attach, command consumer, sweeper, Compose wiring, property and integration tests); CI pipeline. Checkpoint: tests pass, one SKU hammered locally with Oversell_Count 0.
+- **Day 2:** Payment_Mock (webhook signing, intents, refunds, delivery worker with faults); Checkout_Service (migrations, idempotency store, saga `decide`, checkout, webhook, order query, worker, saga integration tests); Catalog_Service (projector, listing with caching and ETag, SSE, replay); Notification_Worker; local gateway routing. Checkpoint: full flow in Compose ends `CONFIRMED`.
+- **Day 3:** spike protection (GCRA limiter, concurrency limiter, queue budget, waiting room); observability (tracing, business metrics, Prometheus, Loki, Tempo, Alloy, Grafana dashboard); contract documentation; k6 suite (smoke, hammer, festival); production Compose, TLS gateway and first VM deployment. Checkpoint: deployed stack passes smoke, k6 smoke passes with Oversell_Count 0.
+- **Day 4:** Ops_Copilot (Prometheus and Loki tools, time resolution, deterministic analyzer, LLM layer, `/api/ops/ask`, MCP); DLQ tooling; festival seeding, Fulfilment_Router and Restock_Advisor; chaos suite; Helm chart and CI job; Web_UI; full deployment, load and chaos runs against it, README.md and ARCHITECTURE.md. Checkpoint: everything deployed and documented.
+- **Day 5:** grader dry run from a clean machine, small fixes only, final docs polish and AGENTS.md refresh. Final checkpoint: push and make the repository public.
+
+## Status
+
+- Day 1 in progress.
+- Done: 1.1 Git repository, `.gitignore`, `.gitattributes`, this file.
+- Next: 1.2 uv workspace and package skeletons.
