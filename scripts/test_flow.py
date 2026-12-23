@@ -266,3 +266,36 @@ async def test_gateway(client):
     for service in ("catalog", "inventory", "checkout", "payment-mock", "notifier"):
         contract = (await client.get(f"{gateway}/docs/{service}.json")).json()
         assert contract["openapi"].startswith("3.")
+
+
+async def test_monitoring(client):
+    correlation = uuid4().hex
+    response = await client.post(
+        "http://gateway/api/checkout",
+        json={"reservation_id": str(uuid4())},
+        headers={"X-Correlation-ID": correlation},
+    )
+    assert response.status_code == 401
+    assert response.headers["X-Correlation-ID"] == correlation
+    assert (await client.get("http://gateway/grafana/api/health")).status_code == 200
+    query = 'sum(http_requests_total{service="checkout",status="401"})'
+    for _ in range(30):
+        samples = (
+            (await client.get("http://prometheus:9090/api/v1/query", params={"query": query}))
+            .raise_for_status()
+            .json()["data"]["result"]
+        )
+        logs = (
+            (
+                await client.get(
+                    "http://loki:3100/loki/api/v1/query_range",
+                    params={"query": '{service="checkout"} |= "' + correlation + '"'},
+                )
+            )
+            .raise_for_status()
+            .json()
+        )
+        if samples and logs["data"]["result"]:
+            return
+        await asyncio.sleep(1)
+    pytest.fail("Missing HTTP error metric or correlated log")

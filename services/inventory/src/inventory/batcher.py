@@ -10,12 +10,17 @@ from typing import Self
 from uuid import UUID
 
 import asyncpg
+from prometheus_client import Histogram
 
 from common.context import current_correlation_id, current_trace_context
 from common.db import Database, DatabaseOverloaded, DatabaseUnavailable
 from common.logging import get_logger
 from common.problems import ProblemError
 from inventory.settings import InventorySettings
+
+batch_size = Histogram(
+    "reserve_batch_size", "Requests per SQL call", buckets=(1, 2, 4, 8, 16, 32, 64, 128, 256)
+)
 
 type Sku = tuple[str, str]
 
@@ -316,6 +321,7 @@ class ReserveBatcher:
 
     async def _execute(self, sku: Sku, batch: list[_Entry]) -> None:
         try:
+            batch_size.observe(len(batch))
             rows = await self._call(sku, batch)
         except asyncio.CancelledError:
             for entry in batch:

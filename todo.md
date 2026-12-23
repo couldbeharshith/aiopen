@@ -14,7 +14,7 @@ Check off verified work as it lands. Keep production evidence separate from loca
 - [x] Rate limits, waiting room, backpressure, overload and recovery checks.
 - [x] Gateway routing, CORS, TLS and deployment configuration.
 - [x] OpenAPI and all event schemas.
-- [ ] Correlated logs, business metrics, RED dashboard and log search.
+- [x] Correlated logs, business metrics, RED dashboard and log search.
 - [ ] Docker k6 smoke, single SKU, checkout and festival runs with independent reconciliation.
 - [ ] Ask for Azure VM, check budget, deploy and run baseline from separate host.
 

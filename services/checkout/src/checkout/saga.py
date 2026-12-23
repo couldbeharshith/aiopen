@@ -1,4 +1,5 @@
 from asyncpg import Record
+from prometheus_client import Counter
 
 from common import events
 from common.db import Connection, Database
@@ -8,6 +9,7 @@ from common.outbox import OutboxWriter
 from common.problems import ProblemError
 from common.webhooks import PaymentEvent
 
+transitions = Counter("order_transitions", "Order state transitions", ["status"])
 GROUP = "checkout-saga"
 ORDER_EVENTS = {
     "CONFIRMED": events.OrderConfirmed,
@@ -66,6 +68,7 @@ async def transition(conn: Connection, order: Record, status: str, reason: str |
         order["version"],
     )
     if updated:
+        transitions.labels(status).inc()
         await emit(conn, updated, reason)
 
 

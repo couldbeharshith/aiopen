@@ -47,7 +47,12 @@ async def send_action(client, db, signer, order):
         )
         response.raise_for_status()
     except httpx.HTTPError:
-        log.warning("payment.retry", order_id=str(order["id"]), action=order["action"])
+        log.warning(
+            "payment.retry",
+            order_id=str(order["id"]),
+            action=order["action"],
+            correlation_id=order["correlation_id"],
+        )
         return
     async with db.transaction() as conn:
         if order["action"] == "cancel" and response.json()["status"] == "REFUNDED":

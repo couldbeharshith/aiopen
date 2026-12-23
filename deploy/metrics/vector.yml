@@ -1,0 +1,22 @@
+sources:
+  containers:
+    type: fluent
+    address: 0.0.0.0:24224
+transforms:
+  structured:
+    type: remap
+    inputs: [containers]
+    drop_on_error: true
+    source: |
+      . = parse_json!(string!(.log))
+      .service = string!(.service)
+sinks:
+  loki:
+    type: loki
+    inputs: [structured]
+    endpoint: http://loki:3100
+    labels:
+      service: "{{ service }}"
+    encoding:
+      codec: json
+    out_of_order_action: accept

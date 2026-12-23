@@ -5,6 +5,7 @@ from uuid import UUID
 
 from fastapi import Header, Request, Response
 from fastapi.exceptions import RequestValidationError
+from prometheus_client import Counter
 from pydantic import BaseModel, ConfigDict, Field
 
 from common.app import create_router
@@ -14,6 +15,7 @@ from inventory.api.fields import SkuPart, problem
 from inventory.api.runtime import Runtime
 from inventory.batcher import ReserveOutcome, ReserveResult
 
+outcomes = Counter("reservation_outcomes", "Reservation decisions", ["outcome"])
 IDEMPOTENCY_KEY_MAX_LENGTH = 255
 REPLAYED_HEADER = "Idempotent-Replayed"
 
@@ -90,6 +92,7 @@ async def reserve(
         result = await runtime.batcher.reserve(
             body.store_id, body.product_id, _user_id(user), body.qty, idempotency_key
         )
+    outcomes.labels(result.outcome.value).inc()
     return _granted_response(body, result, response)
 
 

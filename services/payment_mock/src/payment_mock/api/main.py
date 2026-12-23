@@ -94,7 +94,10 @@ async def deliver(client, db, settings, row):
         response.raise_for_status()
     except httpx.HTTPError:
         log.warning(
-            "payment.callback_failed", order_id=str(event.order_id), attempt=row["attempts"]
+            "payment.callback_failed",
+            order_id=str(event.order_id),
+            attempt=row["attempts"],
+            correlation_id=row["correlation_id"],
         )
         if row["attempts"] < settings.webhook_max_attempts:
             return

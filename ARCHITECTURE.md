@@ -1,6 +1,6 @@
 # Blinkut Flash Sale
 
-**Phase 1 · local Docker Compose.** Inventory, checkout and mock payments run against PostgreSQL 18 and a single Redpanda broker. Deployment, dashboards and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
+**Phase 1 · local Docker Compose.** Inventory, checkout and mock payments run against PostgreSQL 18 and a single Redpanda broker. Deployment and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
 
 ## Ten-minute review
 
@@ -73,6 +73,12 @@ Generate contracts with `docker compose run --rm --no-deps checks python scripts
 An atomic Redis script uses server time to charge IP and user budgets together. Login has a separate IP limit. Each API also caps concurrent mutations before the first Redis request and the database pool bounds acquisition. Overload returns 429 with Retry-After. Redis failure returns 503 on protected writes. Browsing and payment callbacks are independent.
 
 For flash SKUs, reserve itself joins a Redis sorted set once per user. The oldest eligible tickets can consume the current one-second quota. Others receive X-Queue-Position and Retry-After on the same route. Abandoned tickets expire after 120 seconds. No alternate API or client pass is required. The flash flag is cached from inventory for 60 seconds and refreshed after seed. PostgreSQL remains authoritative for grants.
+
+## Operations
+
+Prometheus discovers every replica through Docker DNS at port 9000 and scrapes every five seconds. The Grafana dashboard at /grafana/d/flash-sale shows rate, errors, p95, admission, stock lock batch sizes, order transitions, catalog delay, consumer lag, outbox and logs. Use the Grafana admin credentials configured on first start. Prometheus and Loki are private.
+
+Docker forwards structured service output to Vector over a loopback-only Fluent input. Vector labels by service in Loki. Filter JSON by correlation_id to inspect an individual request. IDs never become metric labels. The logging buffer is bounded and nonblocking so logs can be lost during a prolonged outage. Metrics count every HTTP request even when successful access logs are sampled. Prometheus and Loki retain up to seven days.
 
 ## Local performance comparison
 
@@ -179,3 +185,5 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 - **P2.3** (2026-12-23): Shared Redis rate budgets, in-flight caps and FIFO admission on reserve.
 
 - **P2.4** (2026-12-23): Caddy, production TLS override and generated OpenAPI and event schemas.
+
+- **P2.5** (2026-12-23): Grafana provisions Prometheus, Loki and 13 panels. Vector forwards structured logs.
