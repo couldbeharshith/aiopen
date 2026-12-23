@@ -310,6 +310,41 @@ services:
     healthcheck: *worker-health
     deploy:
       replicas: 2
+  catalog-api:
+    <<: *python-service
+    image: blinkut/catalog:local
+    build: &catalog-build
+      context: .
+      dockerfile: docker/python.Dockerfile
+      args: {SERVICE: catalog}
+    environment: &catalog-env
+      <<: *python-env
+      DATABASE_URL: postgresql://catalog:${CATALOG_DB_PASSWORD}@postgres:5432/catalog
+      L1_TTL_MS: ${L1_TTL_MS:-1000}
+    healthcheck: *api-health
+    deploy:
+      replicas: 2
+
+  catalog-projector:
+    <<: *python-service
+    image: blinkut/catalog:local
+    build: *catalog-build
+    command: [catalog-projector]
+    environment: *catalog-env
+    healthcheck: *worker-health
+
+  notifier:
+    <<: *python-service
+    image: blinkut/notifier:local
+    build:
+      context: .
+      dockerfile: docker/python.Dockerfile
+      args: {SERVICE: notifier}
+    environment:
+      <<: *python-env
+      DATABASE_URL: postgresql://notifier:${NOTIFIER_DB_PASSWORD}@postgres:5432/notifier
+    secrets: [jwks.json]
+    healthcheck: *api-health
 volumes:
   postgres-data:
   redis-data:

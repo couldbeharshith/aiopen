@@ -9,8 +9,8 @@ Check off verified work as it lands. Keep production evidence separate from loca
 
 ## Dec 23 · Phase 2 · Measure and scale the Python backend
 - [x] Capture local baseline, optimize checkout, compare identical workloads.
-- [ ] Catalog projection, version guards, cache invalidation, ETag, replay and inventory isolation.
-- [ ] Idempotent order and expiry notifications.
+- [x] Catalog projection, version guards, cache invalidation, ETag, replay and inventory isolation.
+- [x] Idempotent order and expiry notifications.
 - [ ] Rate limits, waiting room, backpressure, overload and recovery checks.
 - [ ] Gateway routing, CORS, TLS and deployment configuration.
 - [ ] OpenAPI and all event schemas.

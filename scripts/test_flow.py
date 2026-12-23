@@ -143,3 +143,41 @@ async def test_hold_expires(client):
     result = await checkout(client, user, held["reservation_id"], "too-late")
     assert result.status_code == 409
     assert (await reserve(client, sku, user)).status_code == 201
+
+
+CATALOG = "http://catalog-api:8000/api"
+NOTIFICATIONS = "http://notifier:8000/api/notifications"
+
+
+async def test_projection_and_notifications(client):
+    sku, (user, other) = await seed(client, users=2)
+    url = f"{CATALOG}/stores/{sku['store_id']}/products"
+
+    async def listing(available):
+        for _ in range(80):
+            response = await client.get(url)
+            for product in response.raise_for_status().json()["products"]:
+                if product["product_id"] == sku["product_id"] and product["available"] == available:
+                    return response.headers["etag"]
+            await asyncio.sleep(0.1)
+        pytest.fail(f"Projection never reached {available}")
+
+    tag = await listing(1)
+    assert (await client.get(url, headers={"If-None-Match": tag})).status_code == 304
+    reservation = (await reserve(client, sku, user)).raise_for_status().json()["reservation_id"]
+    assert await listing(0) != tag
+    order = (await checkout(client, user, reservation, "catalog")).raise_for_status().json()
+    await wait_for_order(client, user, order, sku, "CONFIRMED")
+    events = []
+    for _ in range(60):
+        events = (
+            (await client.get(NOTIFICATIONS, headers=user))
+            .raise_for_status()
+            .json()["notifications"]
+        )
+        if events:
+            break
+        await asyncio.sleep(0.1)
+    assert [(e["type"], e["order_id"]) for e in events] == [("order.confirmed", order["id"])]
+    assert not (await client.get(NOTIFICATIONS, headers=other)).json()["notifications"]
+    assert (await client.get(NOTIFICATIONS)).status_code == 401

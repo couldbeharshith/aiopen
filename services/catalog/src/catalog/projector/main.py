@@ -1,5 +1,84 @@
-import sys
+import asyncio
+import signal
+from datetime import UTC, datetime
+
+from prometheus_client import Histogram
+
+from common.db import Database
+from common.events import EVENT_REGISTRY, InventoryEventData, ProductUpserted, StockAdjusted
+from common.kafka.consumer import ConsumedEvent, Subscription
+from common.logging import configure_logging
+from common.metrics import start_metrics_server
+from common.subscriber import subscribe
+from common.worker import WorkerSettings
+
+TYPES = frozenset(
+    name
+    for name, spec in EVENT_REGISTRY.items()
+    if issubclass(spec.model, (InventoryEventData, ProductUpserted))
+)
+lag = Histogram(
+    "catalog_projection_seconds",
+    "Event to committed read model",
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30),
+)
+
+
+async def project(db: Database, envelope):
+    data = envelope.data
+    async with db.acquire() as conn:
+        if isinstance(data, ProductUpserted):
+            await conn.execute(
+                """INSERT INTO products VALUES ($1,$2,$3,$4)
+                   ON CONFLICT(product_id) DO UPDATE SET name=excluded.name,
+                     price_paise=excluded.price_paise,version=excluded.version
+                   WHERE products.version<excluded.version""",
+                data.product_id,
+                data.name,
+                data.price_paise,
+                envelope.aggregate_version,
+            )
+        elif isinstance(data, InventoryEventData):
+            # Reseed releases and stock.adjusted may share the same version.
+            await conn.execute(
+                """INSERT INTO stock VALUES ($1,$2,$3,$4,coalesce($5,false))
+                   ON CONFLICT(store_id,product_id) DO UPDATE SET
+                     available=excluded.available,version=excluded.version,
+                     is_flash=coalesce($5,stock.is_flash)
+                   WHERE stock.version<excluded.version OR
+                     (stock.version=excluded.version AND $5 IS NOT NULL
+                      AND stock.is_flash<>$5)""",
+                data.store_id,
+                data.product_id,
+                data.stock.available,
+                data.stock.version,
+                data.is_flash if isinstance(data, StockAdjusted) else None,
+            )
+
+
+async def main():
+    settings = WorkerSettings()  # pyright: ignore[reportCallIssue]
+    configure_logging("catalog-projector", settings.log_level)
+    start_metrics_server(settings.metrics_port)
+    db = await Database.open(settings, application_name="catalog-projector", acquire_timeout_s=30)
+    stop = asyncio.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+
+    async def handle(event: ConsumedEvent):
+        await project(db, event.envelope)
+        lag.observe(max(0, (datetime.now(UTC) - event.envelope.time).total_seconds()))
+
+    try:
+        async with subscribe(
+            settings.kafka_bootstrap_servers, "catalog-projector", Subscription(TYPES, handle)
+        ) as task:
+            waiter = asyncio.create_task(stop.wait())
+            await asyncio.wait([waiter, task], return_when=asyncio.FIRST_COMPLETED)
+            waiter.cancel()
+    finally:
+        await db.close()
 
 
 def run() -> None:
-    sys.exit("catalog-projector is not implemented yet")
+    asyncio.run(main())

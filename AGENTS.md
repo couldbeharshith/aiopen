@@ -14,7 +14,7 @@ Read this file and ARCHITECTURE.md first, then inspect Git history and status ex
 ## Scope and acceptance
 
 - Phase 1 (Dec 23, built). Real PostgreSQL contention must never grant more than seeded stock. Retries must replay successful reservations even after sellout. Complete the authenticated checkout, durable mock payment and signed webhook flow. Prove success, decline, timeout, duplicate delivery and compensation in Docker. Stop for review.
-- Phase 2 (Dec 23, active). Catalog projection, caching, replay, notifications, limits, waiting room, backpressure, gateway, contracts, RED dashboard and a first deployment benchmark. Ask before provisioning Azure. Budget is USD 100 through January 31. Host is harshith-aiopen.duckdns.org.
+- Phase 2 (Dec 23, active, finish locally before requesting VM again). Catalog projection, caching, replay, notifications, limits, waiting room, backpressure, gateway, contracts, RED dashboard and a first deployment benchmark. Ask before provisioning Azure. Budget is USD 100 through January 31. Host is harshith-aiopen.duckdns.org.
 - Phase 3 (Dec 24, pending approval). Gemini Flash through the OpenAI SDK, DLQ replay, consumer recovery, nearest store, velocity suggestions, Helm and Next.js demo on Vercel. Demonstrate 500 stores, 20 products and 50,000 units.
 - Dec 25. Integration, interviews and early profiling. Dec 26–27 are buffers for testing and a Go port only if CPU profiling justifies it. Reconcile real k6 results, fix defects, review secrets and public links, finish README (setup, env, demo login, feature status, AI usage), verify incognito access. Deadline Dec 27 at 23:59 IST. Keep the deployment live through Jan 31.
 
@@ -38,3 +38,5 @@ Read this file and ARCHITECTURE.md first, then inspect Git history and status ex
 - The six packages live in services/. Shared helpers live in libs/common. Migrations use dbmate. Only checkout calls inventory attach and payment synchronously. The provider sends delayed signed callbacks. All other cross-service updates use Redpanda.
 
 - P2.1. Local k6 checkout comparison in ARCHITECTURE.md. Use loadtest/sale.ts inside Docker.
+
+- P2.2. Catalog caches PostgreSQL results in process. Replay with docker compose exec catalog-projector python -m catalog.replay. Fresh rebuild and paused inventory verified.

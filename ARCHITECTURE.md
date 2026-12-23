@@ -1,6 +1,6 @@
 # Blinkut Flash Sale
 
-**Phase 1 · local Docker Compose.** Inventory, checkout and mock payments run against PostgreSQL 18 and a single Redpanda broker. The catalog, notifications, traffic controls, public gateway, deployment, dashboards and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
+**Phase 1 · local Docker Compose.** Inventory, checkout and mock payments run against PostgreSQL 18 and a single Redpanda broker. Traffic controls, public gateway, deployment, dashboards and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
 
 ## Ten-minute review
 
@@ -26,6 +26,9 @@ flowchart LR
     R -->|reservation events| KW
     KW -->|commands and order events| R
     R -->|commands| IW
+    R --> Projector --> ReadDB[(Catalog DB)]
+    Catalog --> ReadDB
+    R --> Notifier --> Notifications[(Notifier DB)]
 ```
 
 Each service owns one database and role on the same PostgreSQL instance. Redis is available for later phases. API ports stay inside the Compose network. Granian runs one async Python 3.13 process per replica. Each process owns an asyncpg pool. FastAPI exposes OpenAPI, health and readiness endpoints. Structured logs include correlation IDs. RED metrics use route templates on port 9000.
@@ -39,7 +42,8 @@ Each service owns one database and role on the same PostgreSQL instance. Redis i
 | POST /api/checkout | Bearer token, required Idempotency-Key and reservation_id. Returns 201 with id, status, reservation_id and amount_paise. Replays return the current order. |
 | GET /api/orders/:id | Only the owner can read the order. A different user gets 404. |
 | POST /api/payments/webhook | X-Signature over the timestamp, dot and original body bytes. Returns 204 on acceptance or duplicate. |
-| GET /api/stores/:storeId/products | Planned for Phase 2. |
+| GET /api/stores/:storeId/products | Cached listing with product prices, availability, flash flag and version. Supports If-None-Match. |
+| GET /api/notifications | Latest 50 order and hold-expiry events for the authenticated user. |
 
 Inventory issues Ed25519 access tokens through the eval hook or POST /api/auth/demo-login. Checkout uses audience-specific service tokens for internal calls. Private keys are mounted only where needed. The grader's published webhook secret is for the mock environment only.
 
@@ -91,6 +95,12 @@ sequenceDiagram
 - **Timeout versus success.** The order lock serializes the webhook and timeout worker. A timely success moves to CONFIRMING. Only a reservation.confirmed event finalizes the order. The normal payment deadline is 600 seconds after attach with 60 seconds of inventory grace. Expiry or failure releases stock and schedules cancel. A late capture is refunded, never reallocated from another buyer. A cancel arriving before create leaves a cancellation row to prevent a later charge.
 - **Declines and rejected confirmations.** FAILED or EXPIRED orders issue an idempotent release command. The provider returns REFUNDED for a reversed capture. An already declined intent requires no refund. Repeated cancellation cannot reverse the same payment twice.
 
+## Read side
+
+The catalog projector applies versioned inventory snapshots and product metadata to its own database. Each API caches up to 2,048 serialized listings. PostgreSQL NOTIFY invalidates entries after commit. Generation guards prevent stale refills, striped locks collapse concurrent misses and the one-second TTL bounds missed notifications. The cache avoids a Redis hop. Browsing made no inventory requests and returned HTTP 200 with all three inventory APIs paused.
+
+Run `docker compose exec catalog-projector python -m catalog.replay` to apply retained events to the read database up to initial partition high watermarks. It leaves live group offsets alone. Repair requires retained snapshots for each SKU. A fresh temporary PostgreSQL database rebuilt 23 stock rows from 6,606 events with the same ordered checksum. The notifier uses the event ID as both notification key and deduplication guard.
+
 ## Delivery guarantees and limits
 
 State changes and outgoing events commit together. A relay elected by a PostgreSQL advisory lock reads outbox IDs in order, publishes with acknowledgements and deletes acknowledged records. A crash after publish can redeliver. The consumer claims its inbox record inside the same transaction as the business change and stores its offset after commit. The runner processes each partition in order and routes poison messages to the topic's .dlq after retries.
@@ -112,7 +122,7 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 | P1.1 | Built. Seed, reserve, TTL, transitions, replay after sellout, Docker contention tests. |
 | P1.2 | Built. Durable mock payments, HMAC verification, cancellation and refunds. |
 | P1.3 | Built. Authenticated checkout, order lookup, saga, shared worker lifecycle and local flow tests. |
-| Phase 2 | Planned. Catalog, notifications, backpressure, waiting room, contracts, gateway, observability and first deployment measurements. |
+| Phase 2 | Catalog, replay, notifications built. Planned work includes backpressure, waiting room, contracts, gateway, observability and first deployment measurements. |
 | Phase 3 | Planned. AI operations, replay tooling, chaos, bonus features and demo UI. |
 
 
@@ -151,3 +161,5 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 - **P1.3** (2026-12-23): Checkout saga, durable compensation, shared worker lifecycle and Docker flow verification.
 
 - **P2.1** (2026-12-23): Bind and read in one statement, insert the winning order and its outbox event in another.
+
+- **P2.2** (2026-12-23): Versioned catalog projection, cached conditional reads, replay and notification consumer.
