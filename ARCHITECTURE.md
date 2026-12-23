@@ -169,8 +169,8 @@ Checkout: idempotency keys with request hash, `order_id = uuid5(ORDER_NAMESPACE,
 ### Event delivery
 
 - Handlers never publish to Kafka; they insert into `outbox` in the state-change transaction. Ruff TID251 bans `common.kafka.producer` and `confluent_kafka` in `api` packages.
-- `OutboxRelay` (built, no worker runs it yet): advisory-lock leader per service, reads and deletes on the lock connection, batches of 1,000, idempotent producer (`acks=all`, lz4), delete only after ack, retry from the first failure.
-- `ConsumerRunner` (built, only the command handler uses it, not run by a process yet): one poll loop, per-partition ordered workers, header pre-filter, offsets stored after the handler's commit, transient errors pause and retry, handler errors retry 5 times (50 ms doubling, cap 1.6 s) then go to `<topic>.dlq` with `x-*` headers, invalid events go to the DLQ at once, backpressure, context restored from headers.
+- `OutboxRelay` (built, running in inventory-worker): advisory-lock leader per service, reads and deletes on the lock connection, batches of 1,000, idempotent producer (`acks=all`, lz4), delete only after ack, retry from the first failure.
+- `ConsumerRunner` (built, running in inventory-worker): one poll loop, per-partition ordered workers, header pre-filter, offsets stored after the handler's commit, transient errors pause and retry, handler errors retry 5 times (50 ms doubling, cap 1.6 s) then go to `<topic>.dlq` with `x-*` headers, invalid events go to the DLQ at once, backpressure, context restored from headers.
 - `common.events`: `Envelope[T]` (`id` UUIDv7, `type`, `source`, `time`, `correlation_id`, `causation_id`, `aggregate_id`, `aggregate_version`, `schema_version`, `data`), `EVENT_REGISTRY` for all 15 event types (topic, partition key, model), `TOPICS`, `order_id_for`. Kafka headers: `event_type`, `event_id`, `correlation_id`, `traceparent`, `schema_version`, `has_order` (inventory only). Inventory events carry a `stock` snapshot.
 - Outbox and inbox DDL are `common.outbox.OUTBOX_DDL` and `common.inbox.INBOX_DDL`; every service migration uses them verbatim. `Inbox.claim` returns `False` for an already processed `(consumer, event_id)`.
 
@@ -203,12 +203,12 @@ pydantic-settings; settings subclass `common.settings.ServiceSettings` (shared `
 ### Images and local infrastructure
 
 - `docker/python.Dockerfile`: one multi-stage image per service (`--build-arg SERVICE=<uv package>`, optional `APP`), uv 0.8.4 builder with non-editable install, `python:3.13-slim-bookworm` runtime as UID 10001, `CMD run-service`; workers override the command. Keys are never baked in.
-- `docker-compose.yml` (project `blinkut`): `postgres:18.7`, `redis:8.12.2-alpine` (AOF, `volatile-lru`), single `redpanda` broker, `redpanda-console` (profile `operator`), one-shot `topics-init` and `migrate` (dbmate, one run per database as its owning role). Host ports bind to 127.0.0.1. Memory sizing comes from `.env`. Postgres uses `C.UTF-8`, tuned `postgresql.conf`, one role and database per service created by `deploy/postgres/init/`. `inventory-api` (x3) and `inventory-worker` (x2, `deploy.replicas`, no host ports, only the secrets each needs) wait for `migrate` and `topics-init` to complete and for Postgres and Redpanda to be healthy. Other services are not in Compose yet, so `up -d --wait` still fails until they land.
+- `docker-compose.yml` (project `blinkut`): `postgres:18.7`, `redis:8.12.2-alpine` (AOF, `volatile-lru`), single `redpanda` broker, `redpanda-console` (profile `operator`), one-shot `topics-init` and `migrate` (dbmate, one run per database as its owning role). Host ports bind to 127.0.0.1. Memory sizing comes from `.env`. Postgres uses `C.UTF-8`, tuned `postgresql.conf`, one role and database per service created by `deploy/postgres/init/`. `inventory-api` (x3) and `inventory-worker` (x2, `deploy.replicas`, no host ports, only the secrets each needs) wait for `migrate` and `topics-init` to complete and for Postgres and Redpanda to be healthy. The checks profile runs Docker-based verification.
 - `common.server.serve` runs Granian with one worker process; `common.app.create_app` wires logging, metrics, correlation, problem handlers, health and the lifespan.
 
 ### CI
 
-`.github/workflows/ci.yml` (push, PRs to `main`, manual): `lint` (`uv sync --locked`, ruff, format check, pyright), `test` (non-integration and integration, Hypothesis `ci` profile), `images` (six service builds with smoke check, no push), `gitleaks` (checksum-pinned 8.30.1, `.gitleaks.toml` allows only the webhook test secret). Actions pinned to SHAs, uv to 0.8.4. Not yet run on GitHub.
+`.github/workflows/ci.yml` (push, PRs to `main`, manual): `lint` (`uv sync --locked`, ruff, format check, pyright), `test` (non-integration and integration, Hypothesis `ci` profile), `images` (six service builds with smoke check, no push), `gitleaks` (checksum-pinned 8.30.1, `.gitleaks.toml` allows only the webhook test secret). Actions pinned to SHAs, uv to 0.8.4.
 
 ## Shared library `common` (`libs/common`)
 
@@ -256,16 +256,16 @@ Known limits at 10x: hot-row commit latency on one SKU (next: stock buckets), si
 | 4.1-4.3 | built | Inventory migrations (schema, `reserve_batch`, transitions), `ReserveBatcher` |
 | 4.4-4.6 | built | Reserve endpoint and API runtime; eval hooks, demo login, `seed_sku`; internal attach |
 | 5 | built | CI pipeline and `.gitleaks.toml` (not yet run on GitHub) |
-| 4.7 | built | `inventory.worker.commands.InventoryCommandHandler` (inbox claim, confirm or release, outbox in one transaction); not run by a process yet; no tests |
+| 4.7 | built | `inventory.worker.commands.InventoryCommandHandler` (inbox claim, confirm or release, outbox in one transaction) |
 | 4.8 | built | `inventory.worker.sweeper.ExpirySweeper`: `expire_due(500)` every 500 ms, drains at once on a full batch, survives DB errors; run by `inventory-worker`; no tests |
 | 4.9 | built | `inventory.worker.main:run`: relay, sweeper and command consumer as asyncio tasks, SIGTERM drains, any task ending exits 1 (Compose restarts); metrics on 9000; Compose services `inventory-api` x3, `inventory-worker` x2 |
-| 4.10-4.13 | planned | Inventory tests, checkpoint |
+| P1.1 | built | Last-unit replay and single-SKU contention tests |
 | Day 2 | planned | Payment_Mock, Checkout, Catalog, Notifier, local gateway |
 | Day 3 | planned | Spike protection, observability, contract docs, k6, production Compose, TLS gateway, first deployment |
 | Day 4 | planned | Ops_Copilot, DLQ tooling, seeding, Fulfilment_Router, Restock_Advisor, chaos, Helm, Web_UI, full deployment, README |
 | Day 5 | planned | Grader dry run, final polish |
 
-Today the only Python code calling the inventory database is the batcher, `inventory.seed`, the attach call and the command handler. No relay, worker or application container runs; the Compose stack has only data stores and one-shots.
+The Compose checks profile exercises real services on the private network. Keyed reserve calls bypass both sold-out checks so PostgreSQL can replay the last grant.
 
 ## Change log
 
@@ -297,3 +297,4 @@ Today the only Python code calling the inventory database is the batcher, `inven
 
 - **4.8** (2026-12-23): Expiry sweeper loop over `inventory.expire_due`.
 - **4.9** (2026-12-23): Inventory worker process and Compose services with replicas.
+- **P1.1** (2026-12-23): Shared inventory build, Docker checks and keyed replay after sellout.

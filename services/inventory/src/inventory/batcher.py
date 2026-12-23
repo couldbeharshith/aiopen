@@ -173,7 +173,8 @@ class ReserveBatcher:
     Requests with the same user and idempotency key queued together share one entry. A request
     still queued when its queue budget runs out gets 429 `OVERLOADED`.
 
-    The sold-out flag answers without I/O for `sold_out_ttl_ms` after a batch left the SKU at
+    Keyed retries must reach the replay lookup. For other calls the flag lasts for
+    `sold_out_ttl_ms` after a batch left the SKU at
     zero or refused a request for stock: requests for more than the last seen `available` get
     `SOLD_OUT`. Unknown SKUs are remembered for the same time and raise `SkuNotFound` (404).
     """
@@ -231,7 +232,7 @@ class ReserveBatcher:
         sku = (store_id, product_id)
         if self._is_unknown(sku):
             raise SkuNotFound()
-        if self._flag_refuses(sku, qty):
+        if idempotency_key is None and self._flag_refuses(sku, qty):
             return FLAGGED_SOLD_OUT
 
         loop = asyncio.get_running_loop()
@@ -304,7 +305,7 @@ class ReserveBatcher:
                 del lane.by_key[entry.dedupe_key]
             if unknown:
                 entry.fail(SkuNotFound())
-            elif self._flag_refuses(lane.sku, entry.qty):
+            elif entry.idempotency_key is None and self._flag_refuses(lane.sku, entry.qty):
                 entry.resolve(FLAGGED_SOLD_OUT)
             elif entry.deadline <= now:
                 entry.fail(DatabaseOverloaded())

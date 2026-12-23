@@ -53,6 +53,18 @@ x-inventory-env: &inventory-env
   RESERVE_CALL_TIMEOUT_MS: ${RESERVE_CALL_TIMEOUT_MS:-2000}
   QUEUE_BUDGET_MS: ${QUEUE_BUDGET_MS:-150}
 services:
+  checks:
+    profiles: [test]
+    build:
+      context: .
+      dockerfile: docker/checks.Dockerfile
+    image: blinkut/checks:local
+    volumes:
+      - ./services:/app/services
+      - ./libs:/app/libs
+      - ./scripts:/app/scripts
+    environment:
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?set WEBHOOK_SECRET}
   postgres:
     <<: *defaults
     image: postgres:18.7
@@ -194,7 +206,7 @@ services:
   inventory-api:
     <<: *python-service
     image: blinkut/inventory:local
-    build:
+    build: &inventory-build
       context: .
       dockerfile: docker/python.Dockerfile
       args:
@@ -225,6 +237,7 @@ services:
   inventory-worker:
     <<: *python-service
     image: blinkut/inventory:local
+    build: *inventory-build
     command: [inventory-worker]
     environment:
       <<: *inventory-env
