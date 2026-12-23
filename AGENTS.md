@@ -4,7 +4,7 @@ The hiring challenge rewards zero oversell, sustained checkout throughput and a 
 
 ## New thread handoff
 
-Read this file and ARCHITECTURE.md first, then inspect Git history and status excluding temp/. The user explicitly authorized Python, Docker-only execution, focused tests, simplifying the existing plan and meaningful commits and pushes to origin/main. Phase 1 is complete. Stop for review until the user explicitly starts Phase 2. Do not automatically start another phase based on dates. The user wants a clean, high-performance project a hiring judge can navigate in ten minutes.
+Read this file and ARCHITECTURE.md first, then inspect Git history and status excluding temp/. The user explicitly authorized Python, Docker-only execution, focused tests, simplifying the existing plan and meaningful commits and pushes to origin/main. Phase 1 is complete. Phase 2 is authorized and active. Read todo.md for progress. Keep Python and measure before and after changes. Stop at Phase 2. Do not automatically start another phase based on dates. The user wants a clean, high-performance project a hiring judge can navigate in ten minutes.
 
 - As of Dec 23, pushed e85569e (inventory) and e7d8ab8 (payments). Docker reproduced the last-unit 409 bug before the fix. Last-unit replay, 80 requests for 17 units, and the HMAC raw-byte and timestamp test passed locally. No deployment or load numbers yet.
 - Local .env already exists with independent random credentials and one Gemini key. Keep it and secrets/ private. User permits editing .env. Never mount the whole .env in a service. Use LLM_API_KEY, LLM_BASE_URL and LLM_MODEL via the OpenAI Python client in Phase 3. Do not call the LLM for checkout.
@@ -14,9 +14,9 @@ Read this file and ARCHITECTURE.md first, then inspect Git history and status ex
 ## Scope and acceptance
 
 - Phase 1 (Dec 23, built). Real PostgreSQL contention must never grant more than seeded stock. Retries must replay successful reservations even after sellout. Complete the authenticated checkout, durable mock payment and signed webhook flow. Prove success, decline, timeout, duplicate delivery and compensation in Docker. Stop for review.
-- Phase 2 (Dec 24, pending approval). Catalog projection, caching, replay, notifications, limits, waiting room, backpressure, gateway, contracts, RED dashboard and a first deployment benchmark. Ask before provisioning Azure. Budget is USD 100 through January 31. Host is harshith-aiopen.duckdns.org.
-- Phase 3 (Dec 25, pending approval). Gemini Flash through the OpenAI SDK, DLQ replay, consumer recovery, nearest store, velocity suggestions, Helm and Next.js demo on Vercel. Demonstrate 500 stores, 20 products and 50,000 units.
-- Dec 26–27. Reconcile real k6 results, fix defects, review secrets and public links, finish README (setup, env, demo login, feature status, AI usage), verify incognito access. Deadline Dec 27 at 23:59 IST. Keep the deployment live through Jan 31.
+- Phase 2 (Dec 23, active). Catalog projection, caching, replay, notifications, limits, waiting room, backpressure, gateway, contracts, RED dashboard and a first deployment benchmark. Ask before provisioning Azure. Budget is USD 100 through January 31. Host is harshith-aiopen.duckdns.org.
+- Phase 3 (Dec 24, pending approval). Gemini Flash through the OpenAI SDK, DLQ replay, consumer recovery, nearest store, velocity suggestions, Helm and Next.js demo on Vercel. Demonstrate 500 stores, 20 products and 50,000 units.
+- Dec 25. Integration, interviews and early profiling. Dec 26–27 are buffers for testing and a Go port only if CPU profiling justifies it. Reconcile real k6 results, fix defects, review secrets and public links, finish README (setup, env, demo login, feature status, AI usage), verify incognito access. Deadline Dec 27 at 23:59 IST. Keep the deployment live through Jan 31.
 
 ## Working agreement
 
@@ -36,3 +36,5 @@ Read this file and ARCHITECTURE.md first, then inspect Git history and status ex
 - FastAPI via common.app, pure ASGI, common.auth, RFC 9457 ProblemError, asyncpg via common.db. Use integer paise, timestamptz, UUIDv7 and deterministic order_id_for(reservation_id). Lock reservations before sorted SKU rows.
 - PostgreSQL per-service databases. Store mutations and outbox records together. No direct broker writes in handlers. Consumers claim inbox entries inside their transaction and store offsets after commit. Keep common.events and deploy/redpanda/topics-init.sh aligned.
 - The six packages live in services/. Shared helpers live in libs/common. Migrations use dbmate. Only checkout calls inventory attach and payment synchronously. The provider sends delayed signed callbacks. All other cross-service updates use Redpanda.
+
+- P2.1. Local k6 checkout comparison in ARCHITECTURE.md. Use loadtest/sale.ts inside Docker.

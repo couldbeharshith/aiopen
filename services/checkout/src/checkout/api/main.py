@@ -7,7 +7,7 @@ import httpx
 from fastapi import FastAPI, Header, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from checkout.saga import emit, payment_received
+from checkout.saga import payment_received
 from common.app import create_app, create_router, readiness
 from common.auth import (
     AuthSettings,
@@ -18,7 +18,7 @@ from common.auth import (
 )
 from common.context import current_correlation_id, new_correlation_id
 from common.db import Database, DatabaseSettings
-from common.events import order_id_for
+from common.events import OrderCreated, make_envelope, order_id_for
 from common.problems import ProblemError
 from common.server import serve
 from common.webhooks import PaymentEvent, WebhookSettings, verify
@@ -101,24 +101,27 @@ async def checkout(
     reservation = body.reservation_id
     order_id = order_id_for(reservation)
     # Persist the binding before attach. No database lock spans a network request.
-    async with db.transaction() as conn:
-        await conn.execute(
-            "INSERT INTO checkout_keys VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+    async with db.acquire() as conn:
+        claim = await conn.fetchrow(
+            """WITH bound AS (
+                 INSERT INTO checkout_keys VALUES ($1,$2,$3)
+                 ON CONFLICT (user_id,key) DO UPDATE SET key=excluded.key
+                 RETURNING reservation_id
+               )
+               SELECT bound.reservation_id AS binding, o.id, o.status, o.amount_paise,
+                      o.reservation_id
+               FROM bound LEFT JOIN orders o ON o.id=$4 AND o.user_id=$1""",
             user_id,
             key,
             reservation,
+            order_id,
         )
-        binding = await conn.fetchval(
-            "SELECT reservation_id FROM checkout_keys WHERE user_id=$1 AND key=$2", user_id, key
-        )
-        if binding != reservation:
+        assert claim is not None
+        if claim["binding"] != reservation:
             raise ProblemError(422, "IDEMPOTENCY_KEY_REUSED", "Key bound to another reservation.")
-        existing = await conn.fetchrow(
-            "SELECT * FROM orders WHERE id=$1 AND user_id=$2", order_id, user_id
-        )
-        if existing:
+        if claim["id"]:
             response.headers["Idempotent-Replayed"] = "true"
-            return Order.model_validate(dict(existing))
+            return Order.model_validate(dict(claim))
 
     correlation = current_correlation_id() or new_correlation_id()
     try:
@@ -138,11 +141,33 @@ async def checkout(
     deadline = datetime.fromisoformat(details["expires_at"]) - timedelta(
         seconds=state.checkout.reservation_grace_s
     )
-    async with db.transaction() as conn:
+    created = make_envelope(
+        OrderCreated(
+            order_id=order_id,
+            reservation_id=reservation,
+            user_id=user_id,
+            store_id=details["store_id"],
+            product_id=details["product_id"],
+            qty=details["qty"],
+            amount_paise=details["amount_paise"],
+            status="PENDING_PAYMENT",
+        ),
+        source="checkout",
+        aggregate_version=1,
+        correlation_id=correlation,
+    )
+    # Only the winning INSERT emits order.created. Both writes commit in one round trip.
+    async with db.acquire() as conn:
         order = await conn.fetchrow(
-            """INSERT INTO orders(id,reservation_id,user_id,store_id,product_id,qty,
-                                  amount_paise,correlation_id,deadline)
-               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING *""",
+            """WITH inserted AS (
+                 INSERT INTO orders(id,reservation_id,user_id,store_id,product_id,qty,
+                                    amount_paise,correlation_id,deadline)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING
+                 RETURNING id,reservation_id,status,amount_paise
+               ), published AS (
+                 INSERT INTO outbox(topic,key,event_type,payload,headers)
+                 SELECT $10,$11,$12,$13,$14 FROM inserted
+               ) SELECT * FROM inserted""",
             order_id,
             reservation,
             user_id,
@@ -152,10 +177,13 @@ async def checkout(
             details["amount_paise"],
             correlation,
             deadline,
+            created.topic,
+            created.partition_key,
+            created.type,
+            created.to_bytes(),
+            created.kafka_headers(),
         )
-        if order:
-            await emit(conn, order)
-        else:
+        if not order:
             response.headers["Idempotent-Replayed"] = "true"
             order = await conn.fetchrow(
                 "SELECT * FROM orders WHERE id=$1 AND user_id=$2", order_id, user_id

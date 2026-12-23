@@ -10,7 +10,6 @@ from common.webhooks import PaymentEvent
 
 GROUP = "checkout-saga"
 ORDER_EVENTS = {
-    "PENDING_PAYMENT": events.OrderCreated,
     "CONFIRMED": events.OrderConfirmed,
     "FAILED": events.OrderFailed,
     "EXPIRED": events.OrderExpired,

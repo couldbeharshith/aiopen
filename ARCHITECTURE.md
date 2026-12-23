@@ -58,6 +58,10 @@ The batcher starts immediately on an idle SKU. While one call runs, concurrent r
 
 Reseeding advances the epoch and version, releases active reservations and emits new snapshots. The eval stats independently count held and confirmed units from reservation records. Inventory events contain versioned snapshots for a future monotonic read projection.
 
+## Local performance comparison
+
+On Dec 23, Docker Desktop hosted k6 and the Phase 1 stack. Each checkout run pre-reserved 400 units, then used 32 VUs against checkout-api directly. Excluding warmup, median p95 over three runs fell from 266.65 to 175.24 ms. Median active duration fell from 1.92 to 1.38 seconds (about 208 to 290 accepted checkouts/s). Durations ranged from 1.54–2.15 s before and 1.23–2.03 s after. All 2,400 orders confirmed with zero oversell. These short runs precede gateway, admission and projection overhead and do not establish sustained capacity.
+
 ## Checkout and recovery
 
 ```mermaid
@@ -145,3 +149,5 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 - **P1.1** (2026-12-23): Shared inventory build, Docker checks and keyed replay after sellout.
 - **P1.2** (2026-12-23): Durable payment intents, delayed HMAC callbacks and idempotent cancellation.
 - **P1.3** (2026-12-23): Checkout saga, durable compensation, shared worker lifecycle and Docker flow verification.
+
+- **P2.1** (2026-12-23): Bind and read in one statement, insert the winning order and its outbox event in another.
