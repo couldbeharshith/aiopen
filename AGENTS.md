@@ -42,3 +42,5 @@ Read this file and ARCHITECTURE.md first, then inspect Git history and status ex
 - P2.2. Catalog caches PostgreSQL results in process. Replay with docker compose exec catalog-projector python -m catalog.replay. Fresh rebuild and paused inventory verified.
 
 - P2.3. Rate and flash tests preconnect sockets before the burst. Verify Retry-After and X-Queue-Position.
+
+- P2.4. Local gateway http://127.0.0.1:8088. Regenerate docs with docker compose run --rm --no-deps checks python scripts/export_contracts.py. Production configuration validated only.

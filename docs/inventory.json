@@ -1,0 +1,757 @@
+{
+  "components": {
+    "schemas": {
+      "AttachRequest": {
+        "properties": {
+          "order_id": {
+            "format": "uuid",
+            "title": "Order Id",
+            "type": "string"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "user_id"
+        ],
+        "title": "AttachRequest",
+        "type": "object"
+      },
+      "AttachResponse": {
+        "properties": {
+          "amount_paise": {
+            "title": "Amount Paise",
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "order_id": {
+            "format": "uuid",
+            "title": "Order Id",
+            "type": "string"
+          },
+          "product_id": {
+            "title": "Product Id",
+            "type": "string"
+          },
+          "qty": {
+            "title": "Qty",
+            "type": "integer"
+          },
+          "reservation_id": {
+            "format": "uuid",
+            "title": "Reservation Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "store_id": {
+            "title": "Store Id",
+            "type": "string"
+          },
+          "unit_price_paise": {
+            "title": "Unit Price Paise",
+            "type": "integer"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reservation_id",
+          "order_id",
+          "user_id",
+          "store_id",
+          "product_id",
+          "qty",
+          "unit_price_paise",
+          "amount_paise",
+          "status",
+          "expires_at"
+        ],
+        "title": "AttachResponse",
+        "type": "object"
+      },
+      "DemoLoginRequest": {
+        "properties": {
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "DemoLoginRequest",
+        "type": "object"
+      },
+      "DemoLoginResponse": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "token",
+          "expires_at"
+        ],
+        "title": "DemoLoginResponse",
+        "type": "object"
+      },
+      "EvalSetupRequest": {
+        "properties": {
+          "flash": {
+            "default": false,
+            "title": "Flash",
+            "type": "boolean"
+          },
+          "per_user_limit": {
+            "anyOf": [
+              {
+                "maximum": 1000000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per User Limit"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "description": "Unit price in paise.",
+                "maximum": 1000000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "product_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Product Id",
+            "type": "string"
+          },
+          "stock": {
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Stock",
+            "type": "integer"
+          },
+          "store_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Store Id",
+            "type": "string"
+          },
+          "users": {
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Users",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "store_id",
+          "product_id",
+          "stock",
+          "users"
+        ],
+        "title": "EvalSetupRequest",
+        "type": "object"
+      },
+      "EvalSetupResponse": {
+        "properties": {
+          "users": {
+            "items": {
+              "$ref": "#/components/schemas/EvalUser"
+            },
+            "title": "Users",
+            "type": "array"
+          }
+        },
+        "required": [
+          "users"
+        ],
+        "title": "EvalSetupResponse",
+        "type": "object"
+      },
+      "EvalStatsResponse": {
+        "properties": {
+          "active_reservations": {
+            "title": "Active Reservations",
+            "type": "integer"
+          },
+          "available": {
+            "title": "Available",
+            "type": "integer"
+          },
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "integer"
+          },
+          "held": {
+            "title": "Held",
+            "type": "integer"
+          },
+          "oversell_count": {
+            "title": "Oversell Count",
+            "type": "integer"
+          },
+          "product_id": {
+            "title": "Product Id",
+            "type": "string"
+          },
+          "store_id": {
+            "title": "Store Id",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "store_id",
+          "product_id",
+          "total",
+          "available",
+          "held",
+          "confirmed",
+          "oversell_count",
+          "active_reservations"
+        ],
+        "title": "EvalStatsResponse",
+        "type": "object"
+      },
+      "EvalUser": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "token"
+        ],
+        "title": "EvalUser",
+        "type": "object"
+      },
+      "HealthStatus": {
+        "properties": {
+          "status": {
+            "const": "ok",
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "HealthStatus",
+        "type": "object"
+      },
+      "ReadinessStatus": {
+        "properties": {
+          "checks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Checks",
+            "type": "object"
+          },
+          "status": {
+            "const": "ready",
+            "default": "ready",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "checks"
+        ],
+        "title": "ReadinessStatus",
+        "type": "object"
+      },
+      "ReserveRequest": {
+        "properties": {
+          "product_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Product Id",
+            "type": "string"
+          },
+          "qty": {
+            "description": "At most RESERVE_MAX_QTY.",
+            "minimum": 1.0,
+            "title": "Qty",
+            "type": "integer"
+          },
+          "store_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Store Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "store_id",
+          "product_id",
+          "qty"
+        ],
+        "title": "ReserveRequest",
+        "type": "object"
+      },
+      "ReserveResponse": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "product_id": {
+            "title": "Product Id",
+            "type": "string"
+          },
+          "qty": {
+            "title": "Qty",
+            "type": "integer"
+          },
+          "reservation_id": {
+            "format": "uuid",
+            "title": "Reservation Id",
+            "type": "string"
+          },
+          "store_id": {
+            "title": "Store Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reservation_id",
+          "store_id",
+          "product_id",
+          "qty",
+          "expires_at"
+        ],
+        "title": "ReserveResponse",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "Bearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "title": "Inventory_Service",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/auth/demo-login": {
+      "post": {
+        "operationId": "demo_login_api_auth_demo_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemoLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoLoginResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Missing or invalid name (VALIDATION_FAILED)"
+          }
+        },
+        "summary": "Create a demo user and return an Access_Token",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/cart/reserve": {
+      "post": {
+        "operationId": "reserve_api_cart_reserve_post",
+        "parameters": [
+          {
+            "description": "Optional. A repeat with the same key and body returns the original reservation; the same key with a different qty for the same store and product answers 422 IDEMPOTENCY_KEY_REUSED.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "pattern": "^[!-~]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional. A repeat with the same key and body returns the original reservation; the same key with a different qty for the same store and product answers 422 IDEMPOTENCY_KEY_REUSED.",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReserveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReserveResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Missing, expired or invalid Access_Token"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Unknown store or product (NOT_FOUND)"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Not enough stock (SOLD_OUT) or per-user limit reached (PURCHASE_LIMIT)"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Invalid body or header (VALIDATION_FAILED), or an Idempotency-Key reused with a different qty (IDEMPOTENCY_KEY_REUSED)"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Overloaded (OVERLOADED), with Retry-After"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Database unavailable (DATABASE_UNAVAILABLE), with Retry-After"
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "summary": "Hold stock of one product at one store",
+        "tags": [
+          "reservations"
+        ]
+      }
+    },
+    "/api/eval/setup": {
+      "post": {
+        "operationId": "eval_setup_api_eval_setup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvalSetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalSetupResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Invalid body (VALIDATION_FAILED)"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Overloaded (OVERLOADED), with Retry-After"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Database unavailable or busy, with Retry-After"
+          }
+        },
+        "summary": "Seed one store and product and issue eval users",
+        "tags": [
+          "eval"
+        ]
+      }
+    },
+    "/api/eval/stats": {
+      "get": {
+        "operationId": "eval_stats_api_eval_stats_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "store_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Store Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Product Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalStatsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Unknown store or product (NOT_FOUND)"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Missing or invalid query parameter (VALIDATION_FAILED)"
+          }
+        },
+        "summary": "Counters and Oversell_Count of one store and product",
+        "tags": [
+          "eval"
+        ]
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "healthz_healthz_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Liveness: the event loop is serving requests",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/internal/reservations/{reservation_id}/attach": {
+      "post": {
+        "operationId": "attach_internal_reservations__reservation_id__attach_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reservation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Reservation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Missing or invalid Service_Token, or one for another audience or caller"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Unknown reservation or another user's (NOT_FOUND)"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Expired, released or attached to another order (RESERVATION_NOT_ACTIVE)"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Invalid path or body (VALIDATION_FAILED)"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Overloaded (OVERLOADED), with Retry-After"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {}
+            },
+            "description": "Database unavailable (DATABASE_UNAVAILABLE), with Retry-After"
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "summary": "Attach a held reservation to an order (caller: checkout)",
+        "tags": [
+          "internal"
+        ]
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "readyz_readyz_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "description": "A dependency check failed (problem details)"
+          }
+        },
+        "summary": "Readiness: every dependency check passes",
+        "tags": [
+          "health"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+services:
+  gateway:
+    environment:
+      SITE_ADDRESS: ${PUBLIC_HOSTNAME:?set DNS hostname}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?set web origin}
+    ports: !override
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  redpanda:
+    ports: !reset []
+  checks:
+    profiles: [test]

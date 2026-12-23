@@ -1,6 +1,6 @@
 # Blinkut Flash Sale
 
-**Phase 1 · local Docker Compose.** Inventory, checkout and mock payments run against PostgreSQL 18 and a single Redpanda broker. The public gateway, deployment, dashboards and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
+**Phase 1 · local Docker Compose.** Inventory, checkout and mock payments run against PostgreSQL 18 and a single Redpanda broker. Deployment, dashboards and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
 
 ## Ten-minute review
 
@@ -61,6 +61,12 @@ PostgreSQL enforces nonnegative counters and **available + held + confirmed = to
 The batcher starts immediately on an idle SKU. While one call runs, concurrent requests accumulate for the next batch of up to 256. One lock acquisition covers the batch. PostgreSQL resolves replays before allocating stock. Keyed requests bypass both 250 ms sold-out shortcuts so a retry of the final grant still succeeds. A 150 ms queue budget bounds waiting. The sweeper takes up to 500 due holds using SKIP LOCKED every 500 ms and drains full batches immediately.
 
 Reseeding advances the epoch and version, releases active reservations and emits new snapshots. The eval stats independently count held and confirmed units from reservation records. Inventory events contain versioned snapshots for a future monotonic read projection.
+
+## Gateway and contracts
+
+Caddy binds 127.0.0.1:8088 locally. The production override exposes 80 and 443 with automatic HTTPS for PUBLIC_HOSTNAME and removes database and broker host ports. Set ALLOWED_ORIGINS to the web origin. The gateway overwrites X-Real-IP, filters evaluation routes and never forwards /internal paths.
+
+Generate contracts with `docker compose run --rm --no-deps checks python scripts/export_contracts.py`. GET /docs/{inventory,checkout,payment-mock,catalog,notifier}.json serves individual OpenAPI files. GET /docs/events.json contains topics, keys and 15 envelope schemas. Payment endpoints under /internal are service-only even though documented.
 
 ## Admission and overload
 
@@ -171,3 +177,5 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 - **P2.2** (2026-12-23): Versioned catalog projection, cached conditional reads, replay and notification consumer.
 
 - **P2.3** (2026-12-23): Shared Redis rate budgets, in-flight caps and FIFO admission on reserve.
+
+- **P2.4** (2026-12-23): Caddy, production TLS override and generated OpenAPI and event schemas.

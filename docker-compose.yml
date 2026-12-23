@@ -72,6 +72,7 @@ services:
       - ./services:/app/services
       - ./libs:/app/libs
       - ./scripts:/app/scripts
+      - ./docs:/app/docs
     environment:
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:?set WEBHOOK_SECRET}
   postgres:
@@ -356,7 +357,31 @@ services:
       DATABASE_URL: postgresql://notifier:${NOTIFIER_DB_PASSWORD}@postgres:5432/notifier
     secrets: [jwks.json]
     healthcheck: *api-health
+  gateway:
+    <<: *defaults
+    image: caddy:2.10.2-alpine
+    ports: ["127.0.0.1:8088:80"]
+    environment:
+      SITE_ADDRESS: ":80"
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+      EVAL_ENABLED: ${EVAL_ENABLED:-false}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./docs:/srv/docs:ro
+      - caddy-data:/data
+    healthcheck:
+      test: [CMD, caddy, version]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+  k6:
+    profiles: [test]
+    image: grafana/k6:1.3.0
+    volumes:
+      - ./loadtest:/tests:ro
+    command: ["run", "-q", "/tests/sale.ts"]
 volumes:
+  caddy-data:
   postgres-data:
   redis-data:
   redpanda-data:

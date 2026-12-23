@@ -1,0 +1,2308 @@
+{
+  "dead_letters": {
+    "headers": [
+      "x-error",
+      "x-consumer",
+      "x-attempts",
+      "x-original-topic",
+      "x-original-partition",
+      "x-original-offset"
+    ],
+    "payload": "original bytes",
+    "topic": "<topic>.dlq"
+  },
+  "events": {
+    "inventory.confirm_reservation": {
+      "key": "store_id:product_id",
+      "schema": {
+        "$defs": {
+          "ConfirmReservation": {
+            "properties": {
+              "allow_rereserve": {
+                "default": false,
+                "title": "Allow Rereserve",
+                "type": "boolean"
+              },
+              "order_id": {
+                "format": "uuid",
+                "title": "Order Id",
+                "type": "string"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "store_id",
+              "product_id",
+              "reservation_id",
+              "order_id"
+            ],
+            "title": "ConfirmReservation",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/ConfirmReservation"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "inventory.confirm_reservation",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[ConfirmReservation]",
+        "type": "object"
+      },
+      "topic": "inventory.commands.v1"
+    },
+    "inventory.release_reservation": {
+      "key": "store_id:product_id",
+      "schema": {
+        "$defs": {
+          "ReleaseReservation": {
+            "properties": {
+              "order_id": {
+                "format": "uuid",
+                "title": "Order Id",
+                "type": "string"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "reason": {
+                "minLength": 1,
+                "title": "Reason",
+                "type": "string"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "store_id",
+              "product_id",
+              "reservation_id",
+              "order_id",
+              "reason"
+            ],
+            "title": "ReleaseReservation",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/ReleaseReservation"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "inventory.release_reservation",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[ReleaseReservation]",
+        "type": "object"
+      },
+      "topic": "inventory.commands.v1"
+    },
+    "order.confirmed": {
+      "key": "order_id",
+      "schema": {
+        "$defs": {
+          "OrderConfirmed": {
+            "properties": {
+              "amount_paise": {
+                "minimum": 0,
+                "title": "Amount Paise",
+                "type": "integer"
+              },
+              "order_id": {
+                "format": "uuid",
+                "title": "Order Id",
+                "type": "string"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "qty": {
+                "exclusiveMinimum": 0,
+                "title": "Qty",
+                "type": "integer"
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reason"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "PENDING_PAYMENT",
+                  "CONFIRMED",
+                  "FAILED",
+                  "EXPIRED",
+                  "REFUNDED"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              },
+              "user_id": {
+                "format": "uuid",
+                "title": "User Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_id",
+              "user_id",
+              "reservation_id",
+              "store_id",
+              "product_id",
+              "qty",
+              "amount_paise",
+              "status"
+            ],
+            "title": "OrderConfirmed",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/OrderConfirmed"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "order.confirmed",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[OrderConfirmed]",
+        "type": "object"
+      },
+      "topic": "checkout.orders.v1"
+    },
+    "order.created": {
+      "key": "order_id",
+      "schema": {
+        "$defs": {
+          "OrderCreated": {
+            "properties": {
+              "amount_paise": {
+                "minimum": 0,
+                "title": "Amount Paise",
+                "type": "integer"
+              },
+              "order_id": {
+                "format": "uuid",
+                "title": "Order Id",
+                "type": "string"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "qty": {
+                "exclusiveMinimum": 0,
+                "title": "Qty",
+                "type": "integer"
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reason"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "PENDING_PAYMENT",
+                  "CONFIRMED",
+                  "FAILED",
+                  "EXPIRED",
+                  "REFUNDED"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              },
+              "user_id": {
+                "format": "uuid",
+                "title": "User Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_id",
+              "user_id",
+              "reservation_id",
+              "store_id",
+              "product_id",
+              "qty",
+              "amount_paise",
+              "status"
+            ],
+            "title": "OrderCreated",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/OrderCreated"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "order.created",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[OrderCreated]",
+        "type": "object"
+      },
+      "topic": "checkout.orders.v1"
+    },
+    "order.expired": {
+      "key": "order_id",
+      "schema": {
+        "$defs": {
+          "OrderExpired": {
+            "properties": {
+              "amount_paise": {
+                "minimum": 0,
+                "title": "Amount Paise",
+                "type": "integer"
+              },
+              "order_id": {
+                "format": "uuid",
+                "title": "Order Id",
+                "type": "string"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "qty": {
+                "exclusiveMinimum": 0,
+                "title": "Qty",
+                "type": "integer"
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reason"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "PENDING_PAYMENT",
+                  "CONFIRMED",
+                  "FAILED",
+                  "EXPIRED",
+                  "REFUNDED"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              },
+              "user_id": {
+                "format": "uuid",
+                "title": "User Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_id",
+              "user_id",
+              "reservation_id",
+              "store_id",
+              "product_id",
+              "qty",
+              "amount_paise",
+              "status"
+            ],
+            "title": "OrderExpired",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/OrderExpired"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "order.expired",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[OrderExpired]",
+        "type": "object"
+      },
+      "topic": "checkout.orders.v1"
+    },
+    "order.failed": {
+      "key": "order_id",
+      "schema": {
+        "$defs": {
+          "OrderFailed": {
+            "properties": {
+              "amount_paise": {
+                "minimum": 0,
+                "title": "Amount Paise",
+                "type": "integer"
+              },
+              "order_id": {
+                "format": "uuid",
+                "title": "Order Id",
+                "type": "string"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "qty": {
+                "exclusiveMinimum": 0,
+                "title": "Qty",
+                "type": "integer"
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reason"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "PENDING_PAYMENT",
+                  "CONFIRMED",
+                  "FAILED",
+                  "EXPIRED",
+                  "REFUNDED"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              },
+              "user_id": {
+                "format": "uuid",
+                "title": "User Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_id",
+              "user_id",
+              "reservation_id",
+              "store_id",
+              "product_id",
+              "qty",
+              "amount_paise",
+              "status"
+            ],
+            "title": "OrderFailed",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/OrderFailed"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "order.failed",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[OrderFailed]",
+        "type": "object"
+      },
+      "topic": "checkout.orders.v1"
+    },
+    "order.refunded": {
+      "key": "order_id",
+      "schema": {
+        "$defs": {
+          "OrderRefunded": {
+            "properties": {
+              "amount_paise": {
+                "minimum": 0,
+                "title": "Amount Paise",
+                "type": "integer"
+              },
+              "order_id": {
+                "format": "uuid",
+                "title": "Order Id",
+                "type": "string"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "qty": {
+                "exclusiveMinimum": 0,
+                "title": "Qty",
+                "type": "integer"
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reason"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "PENDING_PAYMENT",
+                  "CONFIRMED",
+                  "FAILED",
+                  "EXPIRED",
+                  "REFUNDED"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              },
+              "user_id": {
+                "format": "uuid",
+                "title": "User Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_id",
+              "user_id",
+              "reservation_id",
+              "store_id",
+              "product_id",
+              "qty",
+              "amount_paise",
+              "status"
+            ],
+            "title": "OrderRefunded",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/OrderRefunded"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "order.refunded",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[OrderRefunded]",
+        "type": "object"
+      },
+      "topic": "checkout.orders.v1"
+    },
+    "product.upserted": {
+      "key": "product:id",
+      "schema": {
+        "$defs": {
+          "ProductUpserted": {
+            "properties": {
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "price_paise": {
+                "minimum": 0,
+                "title": "Price Paise",
+                "type": "integer"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "product_id",
+              "name",
+              "price_paise"
+            ],
+            "title": "ProductUpserted",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/ProductUpserted"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "product.upserted",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[ProductUpserted]",
+        "type": "object"
+      },
+      "topic": "inventory.catalog.v1"
+    },
+    "reservation.confirm_failed": {
+      "key": "store_id:product_id",
+      "schema": {
+        "$defs": {
+          "ReservationConfirmFailed": {
+            "properties": {
+              "order_id": {
+                "format": "uuid",
+                "title": "Order Id",
+                "type": "string"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "reason": {
+                "minLength": 1,
+                "title": "Reason",
+                "type": "string"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "stock": {
+                "$ref": "#/$defs/StockSnapshot"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              },
+              "user_id": {
+                "format": "uuid",
+                "title": "User Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "store_id",
+              "product_id",
+              "stock",
+              "reservation_id",
+              "order_id",
+              "user_id",
+              "reason"
+            ],
+            "title": "ReservationConfirmFailed",
+            "type": "object"
+          },
+          "StockSnapshot": {
+            "properties": {
+              "available": {
+                "minimum": 0,
+                "title": "Available",
+                "type": "integer"
+              },
+              "confirmed": {
+                "minimum": 0,
+                "title": "Confirmed",
+                "type": "integer"
+              },
+              "epoch": {
+                "minimum": 0,
+                "title": "Epoch",
+                "type": "integer"
+              },
+              "held": {
+                "minimum": 0,
+                "title": "Held",
+                "type": "integer"
+              },
+              "total": {
+                "minimum": 0,
+                "title": "Total",
+                "type": "integer"
+              },
+              "version": {
+                "minimum": 0,
+                "title": "Version",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "available",
+              "held",
+              "confirmed",
+              "version",
+              "epoch"
+            ],
+            "title": "StockSnapshot",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/ReservationConfirmFailed"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "reservation.confirm_failed",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[ReservationConfirmFailed]",
+        "type": "object"
+      },
+      "topic": "inventory.events.v1"
+    },
+    "reservation.confirmed": {
+      "key": "store_id:product_id",
+      "schema": {
+        "$defs": {
+          "ReservationConfirmed": {
+            "properties": {
+              "order_id": {
+                "format": "uuid",
+                "title": "Order Id",
+                "type": "string"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "qty": {
+                "exclusiveMinimum": 0,
+                "title": "Qty",
+                "type": "integer"
+              },
+              "rereserved": {
+                "title": "Rereserved",
+                "type": "boolean"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "stock": {
+                "$ref": "#/$defs/StockSnapshot"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              },
+              "user_id": {
+                "format": "uuid",
+                "title": "User Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "store_id",
+              "product_id",
+              "stock",
+              "reservation_id",
+              "order_id",
+              "user_id",
+              "qty",
+              "rereserved"
+            ],
+            "title": "ReservationConfirmed",
+            "type": "object"
+          },
+          "StockSnapshot": {
+            "properties": {
+              "available": {
+                "minimum": 0,
+                "title": "Available",
+                "type": "integer"
+              },
+              "confirmed": {
+                "minimum": 0,
+                "title": "Confirmed",
+                "type": "integer"
+              },
+              "epoch": {
+                "minimum": 0,
+                "title": "Epoch",
+                "type": "integer"
+              },
+              "held": {
+                "minimum": 0,
+                "title": "Held",
+                "type": "integer"
+              },
+              "total": {
+                "minimum": 0,
+                "title": "Total",
+                "type": "integer"
+              },
+              "version": {
+                "minimum": 0,
+                "title": "Version",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "available",
+              "held",
+              "confirmed",
+              "version",
+              "epoch"
+            ],
+            "title": "StockSnapshot",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/ReservationConfirmed"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "reservation.confirmed",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[ReservationConfirmed]",
+        "type": "object"
+      },
+      "topic": "inventory.events.v1"
+    },
+    "reservation.created": {
+      "key": "store_id:product_id",
+      "schema": {
+        "$defs": {
+          "ReservationCreated": {
+            "properties": {
+              "expires_at": {
+                "format": "date-time",
+                "title": "Expires At",
+                "type": "string"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "qty": {
+                "exclusiveMinimum": 0,
+                "title": "Qty",
+                "type": "integer"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "stock": {
+                "$ref": "#/$defs/StockSnapshot"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              },
+              "user_id": {
+                "format": "uuid",
+                "title": "User Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "store_id",
+              "product_id",
+              "stock",
+              "reservation_id",
+              "user_id",
+              "qty",
+              "expires_at"
+            ],
+            "title": "ReservationCreated",
+            "type": "object"
+          },
+          "StockSnapshot": {
+            "properties": {
+              "available": {
+                "minimum": 0,
+                "title": "Available",
+                "type": "integer"
+              },
+              "confirmed": {
+                "minimum": 0,
+                "title": "Confirmed",
+                "type": "integer"
+              },
+              "epoch": {
+                "minimum": 0,
+                "title": "Epoch",
+                "type": "integer"
+              },
+              "held": {
+                "minimum": 0,
+                "title": "Held",
+                "type": "integer"
+              },
+              "total": {
+                "minimum": 0,
+                "title": "Total",
+                "type": "integer"
+              },
+              "version": {
+                "minimum": 0,
+                "title": "Version",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "available",
+              "held",
+              "confirmed",
+              "version",
+              "epoch"
+            ],
+            "title": "StockSnapshot",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/ReservationCreated"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "reservation.created",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[ReservationCreated]",
+        "type": "object"
+      },
+      "topic": "inventory.events.v1"
+    },
+    "reservation.expired": {
+      "key": "store_id:product_id",
+      "schema": {
+        "$defs": {
+          "ReservationExpired": {
+            "properties": {
+              "order_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Order Id"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "qty": {
+                "exclusiveMinimum": 0,
+                "title": "Qty",
+                "type": "integer"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "stock": {
+                "$ref": "#/$defs/StockSnapshot"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              },
+              "user_id": {
+                "format": "uuid",
+                "title": "User Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "store_id",
+              "product_id",
+              "stock",
+              "reservation_id",
+              "user_id",
+              "qty"
+            ],
+            "title": "ReservationExpired",
+            "type": "object"
+          },
+          "StockSnapshot": {
+            "properties": {
+              "available": {
+                "minimum": 0,
+                "title": "Available",
+                "type": "integer"
+              },
+              "confirmed": {
+                "minimum": 0,
+                "title": "Confirmed",
+                "type": "integer"
+              },
+              "epoch": {
+                "minimum": 0,
+                "title": "Epoch",
+                "type": "integer"
+              },
+              "held": {
+                "minimum": 0,
+                "title": "Held",
+                "type": "integer"
+              },
+              "total": {
+                "minimum": 0,
+                "title": "Total",
+                "type": "integer"
+              },
+              "version": {
+                "minimum": 0,
+                "title": "Version",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "available",
+              "held",
+              "confirmed",
+              "version",
+              "epoch"
+            ],
+            "title": "StockSnapshot",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/ReservationExpired"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "reservation.expired",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[ReservationExpired]",
+        "type": "object"
+      },
+      "topic": "inventory.events.v1"
+    },
+    "reservation.released": {
+      "key": "store_id:product_id",
+      "schema": {
+        "$defs": {
+          "ReservationReleased": {
+            "properties": {
+              "order_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Order Id"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "qty": {
+                "exclusiveMinimum": 0,
+                "title": "Qty",
+                "type": "integer"
+              },
+              "reason": {
+                "minLength": 1,
+                "title": "Reason",
+                "type": "string"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "stock": {
+                "$ref": "#/$defs/StockSnapshot"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              },
+              "user_id": {
+                "format": "uuid",
+                "title": "User Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "store_id",
+              "product_id",
+              "stock",
+              "reservation_id",
+              "user_id",
+              "qty",
+              "reason"
+            ],
+            "title": "ReservationReleased",
+            "type": "object"
+          },
+          "StockSnapshot": {
+            "properties": {
+              "available": {
+                "minimum": 0,
+                "title": "Available",
+                "type": "integer"
+              },
+              "confirmed": {
+                "minimum": 0,
+                "title": "Confirmed",
+                "type": "integer"
+              },
+              "epoch": {
+                "minimum": 0,
+                "title": "Epoch",
+                "type": "integer"
+              },
+              "held": {
+                "minimum": 0,
+                "title": "Held",
+                "type": "integer"
+              },
+              "total": {
+                "minimum": 0,
+                "title": "Total",
+                "type": "integer"
+              },
+              "version": {
+                "minimum": 0,
+                "title": "Version",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "available",
+              "held",
+              "confirmed",
+              "version",
+              "epoch"
+            ],
+            "title": "StockSnapshot",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/ReservationReleased"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "reservation.released",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[ReservationReleased]",
+        "type": "object"
+      },
+      "topic": "inventory.events.v1"
+    },
+    "stock.adjusted": {
+      "key": "store_id:product_id",
+      "schema": {
+        "$defs": {
+          "StockAdjusted": {
+            "properties": {
+              "is_flash": {
+                "title": "Is Flash",
+                "type": "boolean"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "reason": {
+                "enum": [
+                  "seed",
+                  "restock"
+                ],
+                "title": "Reason",
+                "type": "string"
+              },
+              "stock": {
+                "$ref": "#/$defs/StockSnapshot"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "store_id",
+              "product_id",
+              "stock",
+              "reason",
+              "is_flash"
+            ],
+            "title": "StockAdjusted",
+            "type": "object"
+          },
+          "StockSnapshot": {
+            "properties": {
+              "available": {
+                "minimum": 0,
+                "title": "Available",
+                "type": "integer"
+              },
+              "confirmed": {
+                "minimum": 0,
+                "title": "Confirmed",
+                "type": "integer"
+              },
+              "epoch": {
+                "minimum": 0,
+                "title": "Epoch",
+                "type": "integer"
+              },
+              "held": {
+                "minimum": 0,
+                "title": "Held",
+                "type": "integer"
+              },
+              "total": {
+                "minimum": 0,
+                "title": "Total",
+                "type": "integer"
+              },
+              "version": {
+                "minimum": 0,
+                "title": "Version",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "available",
+              "held",
+              "confirmed",
+              "version",
+              "epoch"
+            ],
+            "title": "StockSnapshot",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/StockAdjusted"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "stock.adjusted",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[StockAdjusted]",
+        "type": "object"
+      },
+      "topic": "inventory.events.v1"
+    },
+    "store.upserted": {
+      "key": "store:id",
+      "schema": {
+        "$defs": {
+          "StoreUpserted": {
+            "properties": {
+              "lat": {
+                "maximum": 90,
+                "minimum": -90,
+                "title": "Lat",
+                "type": "number"
+              },
+              "lon": {
+                "maximum": 180,
+                "minimum": -180,
+                "title": "Lon",
+                "type": "number"
+              },
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "store_id",
+              "name",
+              "lat",
+              "lon"
+            ],
+            "title": "StoreUpserted",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/StoreUpserted"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "store.upserted",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[StoreUpserted]",
+        "type": "object"
+      },
+      "topic": "inventory.catalog.v1"
+    }
+  },
+  "topics": {
+    "checkout.orders.v1": {
+      "compacted": false,
+      "partitions": 12,
+      "retention_days": 30
+    },
+    "inventory.catalog.v1": {
+      "compacted": true,
+      "partitions": 6,
+      "retention_days": 30
+    },
+    "inventory.commands.v1": {
+      "compacted": false,
+      "partitions": 24,
+      "retention_days": 7
+    },
+    "inventory.events.v1": {
+      "compacted": false,
+      "partitions": 24,
+      "retention_days": 30
+    }
+  }
+}

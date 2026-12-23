@@ -245,3 +245,24 @@ async def test_user_limit(client):
     assert all(r.headers.get("Retry-After") for r in limited)
     await asyncio.sleep(1.1)
     assert (await reserve(client, sku, user)).status_code == 201
+
+
+async def test_gateway(client):
+    gateway = "http://gateway"
+    assert (await client.post(gateway + "/internal/reservations/x/attach")).status_code == 404
+    headers = {"Origin": "http://localhost:3000"}
+    cors = await client.options(gateway + "/api/checkout", headers=headers)
+    assert cors.status_code == 204
+    assert cors.headers["access-control-allow-origin"] == headers["Origin"]
+    assert (
+        "access-control-allow-origin"
+        not in (
+            await client.options(
+                gateway + "/api/checkout", headers={"Origin": "https://untrusted.invalid"}
+            )
+        ).headers
+    )
+    assert len((await client.get(gateway + "/docs/events.json")).json()["events"]) == 15
+    for service in ("catalog", "inventory", "checkout", "payment-mock", "notifier"):
+        contract = (await client.get(f"{gateway}/docs/{service}.json")).json()
+        assert contract["openapi"].startswith("3.")
