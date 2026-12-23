@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
+from fastapi import Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from common.app import create_router
@@ -45,8 +46,11 @@ router = create_router(tags=["auth"])
     summary="Create a demo user and return an Access_Token",
     responses={422: problem("Missing or invalid name (VALIDATION_FAILED)")},
 )
-async def demo_login(body: DemoLoginRequest, runtime: Runtime) -> DemoLoginResponse:
-    user = issue_user(runtime.identity_key, body.name, runtime.settings.access_token_ttl_s)
+async def demo_login(
+    body: DemoLoginRequest, runtime: Runtime, request: Request
+) -> DemoLoginResponse:
+    async with runtime.admission.admit(request):
+        user = issue_user(runtime.identity_key, body.name, runtime.settings.access_token_ttl_s)
     _log.info("auth.demo_login", user_id=user.user_id)
     return DemoLoginResponse(
         user_id=UUID(user.user_id),

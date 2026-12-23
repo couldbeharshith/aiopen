@@ -4,7 +4,7 @@ from typing import Annotated
 from uuid import UUID
 
 import httpx
-from fastapi import FastAPI, Header, Request, Response
+from fastapi import Depends, FastAPI, Header, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from checkout.saga import payment_received
@@ -19,6 +19,7 @@ from common.auth import (
 from common.context import current_correlation_id, new_correlation_id
 from common.db import Database, DatabaseSettings
 from common.events import OrderCreated, make_envelope, order_id_for
+from common.limits import Limits
 from common.problems import ProblemError
 from common.server import serve
 from common.webhooks import PaymentEvent, WebhookSettings, verify
@@ -47,6 +48,7 @@ async def lifespan(app: FastAPI):
     install_auth(app, access_verifier=load_access_token_verifier(settings))
     app.state.signer = load_service_token_signer(settings, "checkout")
     app.state.checkout = settings
+    app.state.limits = Limits()
     db = await Database.open(settings, application_name="checkout-api")
     app.state.db = db
     readiness(app).add("postgres", db.ping)
@@ -58,6 +60,7 @@ async def lifespan(app: FastAPI):
             app.state.inventory = client
             yield
     finally:
+        await app.state.limits.redis.aclose()
         await db.close()
 
 
@@ -87,7 +90,12 @@ async def attach(state, reservation_id, order_id, user_id, correlation):
         ) from None
 
 
-@router.post("/api/checkout", status_code=201)
+async def admit_checkout(request: Request, user: CurrentUser):
+    async with request.app.state.limits.admit(request, user.sub):
+        yield
+
+
+@router.post("/api/checkout", status_code=201, dependencies=[Depends(admit_checkout)])
 async def checkout(
     body: Checkout,
     user: CurrentUser,

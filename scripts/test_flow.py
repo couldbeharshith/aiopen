@@ -1,6 +1,7 @@
 """Run inside the Compose network with EVAL_ENABLED=true."""
 
 import asyncio
+import json
 import os
 import time
 from uuid import uuid4
@@ -55,7 +56,7 @@ async def test_last_unit_retry(client):
 
 async def test_single_sku_contention(client):
     sku, users = await seed(client, stock=17, users=80)
-    results = await asyncio.gather(*(reserve(client, sku, u) for u in users))
+    results = await burst(sku, users)
     assert sum(r.status_code == 409 for r in results) == 63
     grants = [r.json()["reservation_id"] for r in results if r.status_code == 201]
     assert len(set(grants)) == 17
@@ -181,3 +182,66 @@ async def test_projection_and_notifications(client):
     assert [(e["type"], e["order_id"]) for e in events] == [("order.confirmed", order["id"])]
     assert not (await client.get(NOTIFICATIONS, headers=other)).json()["notifications"]
     assert (await client.get(NOTIFICATIONS)).status_code == 401
+
+
+async def burst(sku, users):
+    # Establish the sockets before the burst so DNS and pool setup cannot spread it over seconds.
+    sockets = await asyncio.gather(*(asyncio.open_connection("inventory-api", 8000) for _ in users))
+    body = json.dumps({**sku, "qty": 1}).encode()
+
+    async def respond(reader, writer, user):
+        writer.write(
+            (
+                "POST /api/cart/reserve HTTP/1.1\r\nHost: inventory-api\r\n"
+                f"Authorization: {user['Authorization']}\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+            ).encode()
+            + body
+        )
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+        content = await reader.read()
+        writer.close()
+        await writer.wait_closed()
+        line, *headers = head.decode().strip().splitlines()
+        return httpx.Response(
+            int(line.split()[1]), content=content, headers=dict(h.split(": ", 1) for h in headers)
+        )
+
+    return await asyncio.gather(
+        *(respond(r, w, u) for (r, w), u in zip(sockets, users, strict=True))
+    )
+
+
+async def test_flash_waiting_room(client):
+    sku = {"store_id": "queue", "product_id": uuid4().hex}
+    seeded = await client.post(
+        f"{INVENTORY}/eval/setup", json={**sku, "stock": 80, "users": 80, "flash": True}
+    )
+    users = [
+        {"Authorization": "Bearer " + u["token"]} for u in seeded.raise_for_status().json()["users"]
+    ]
+    results = await burst(sku, users)
+    waiting = [
+        (int(r.headers["X-Queue-Position"]), user)
+        for r, user in zip(results, users, strict=True)
+        if r.status_code == 429
+    ]
+    assert waiting
+    assert all(
+        r.status_code == 201 or (r.status_code == 429 and r.headers["Retry-After"]) for r in results
+    )
+    await asyncio.sleep(1.1)
+    assert (await reserve(client, sku, sorted(waiting)[0][1])).status_code == 201
+    counts = await stats(client, sku)
+    assert counts["held"] == 81 - len(waiting)
+    assert counts["oversell_count"] == 0
+
+
+async def test_user_limit(client):
+    sku, (user,) = await seed(client, stock=90)
+    results = await burst(sku, [user] * 80)
+    limited = [r for r in results if r.status_code == 429]
+    assert limited
+    assert all(r.headers.get("Retry-After") for r in limited)
+    await asyncio.sleep(1.1)
+    assert (await reserve(client, sku, user)).status_code == 201

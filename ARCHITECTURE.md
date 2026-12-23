@@ -1,6 +1,6 @@
 # Blinkut Flash Sale
 
-**Phase 1 · local Docker Compose.** Inventory, checkout and mock payments run against PostgreSQL 18 and a single Redpanda broker. Traffic controls, public gateway, deployment, dashboards and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
+**Phase 1 · local Docker Compose.** Inventory, checkout and mock payments run against PostgreSQL 18 and a single Redpanda broker. The public gateway, deployment, dashboards and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
 
 ## Ten-minute review
 
@@ -31,7 +31,7 @@ flowchart LR
     R --> Notifier --> Notifications[(Notifier DB)]
 ```
 
-Each service owns one database and role on the same PostgreSQL instance. Redis is available for later phases. API ports stay inside the Compose network. Granian runs one async Python 3.13 process per replica. Each process owns an asyncpg pool. FastAPI exposes OpenAPI, health and readiness endpoints. Structured logs include correlation IDs. RED metrics use route templates on port 9000.
+Each service owns one database and role on the same PostgreSQL instance. Redis holds expiring rate budgets and flash queues. API ports stay inside the Compose network. Granian runs one async Python 3.13 process per replica. Each process owns an asyncpg pool. FastAPI exposes OpenAPI, health and readiness endpoints. Structured logs include correlation IDs. RED metrics use route templates on port 9000.
 
 ### HTTP contract
 
@@ -61,6 +61,12 @@ PostgreSQL enforces nonnegative counters and **available + held + confirmed = to
 The batcher starts immediately on an idle SKU. While one call runs, concurrent requests accumulate for the next batch of up to 256. One lock acquisition covers the batch. PostgreSQL resolves replays before allocating stock. Keyed requests bypass both 250 ms sold-out shortcuts so a retry of the final grant still succeeds. A 150 ms queue budget bounds waiting. The sweeper takes up to 500 due holds using SKIP LOCKED every 500 ms and drains full batches immediately.
 
 Reseeding advances the epoch and version, releases active reservations and emits new snapshots. The eval stats independently count held and confirmed units from reservation records. Inventory events contain versioned snapshots for a future monotonic read projection.
+
+## Admission and overload
+
+An atomic Redis script uses server time to charge IP and user budgets together. Login has a separate IP limit. Each API also caps concurrent mutations before the first Redis request and the database pool bounds acquisition. Overload returns 429 with Retry-After. Redis failure returns 503 on protected writes. Browsing and payment callbacks are independent.
+
+For flash SKUs, reserve itself joins a Redis sorted set once per user. The oldest eligible tickets can consume the current one-second quota. Others receive X-Queue-Position and Retry-After on the same route. Abandoned tickets expire after 120 seconds. No alternate API or client pass is required. The flash flag is cached from inventory for 60 seconds and refreshed after seed. PostgreSQL remains authoritative for grants.
 
 ## Local performance comparison
 
@@ -163,3 +169,5 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 - **P2.1** (2026-12-23): Bind and read in one statement, insert the winning order and its outbox event in another.
 
 - **P2.2** (2026-12-23): Versioned catalog projection, cached conditional reads, replay and notification consumer.
+
+- **P2.3** (2026-12-23): Shared Redis rate budgets, in-flight caps and FIFO admission on reserve.

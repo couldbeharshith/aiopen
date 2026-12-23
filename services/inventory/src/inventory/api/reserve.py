@@ -3,7 +3,7 @@ from http import HTTPStatus
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Header, Response
+from fastapi import Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -68,6 +68,7 @@ router = create_router(tags=["reservations"])
 )
 async def reserve(
     body: ReserveRequest,
+    request: Request,
     user: CurrentUser,
     runtime: Runtime,
     response: Response,
@@ -84,9 +85,11 @@ async def reserve(
                 }
             ]
         )
-    result = await runtime.batcher.reserve(
-        body.store_id, body.product_id, _user_id(user), body.qty, idempotency_key
-    )
+    async with runtime.admission.admit(request, user.sub):
+        await runtime.admission.wait(body.store_id, body.product_id, user.sub)
+        result = await runtime.batcher.reserve(
+            body.store_id, body.product_id, _user_id(user), body.qty, idempotency_key
+        )
     return _granted_response(body, result, response)
 
 

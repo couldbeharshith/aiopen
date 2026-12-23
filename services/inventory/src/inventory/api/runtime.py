@@ -14,6 +14,7 @@ from common.auth import (
     load_service_token_verifier,
 )
 from common.db import Database
+from inventory.admission import Admission
 from inventory.batcher import ReserveBatcher
 from inventory.settings import InventoryApiSettings
 
@@ -28,6 +29,7 @@ class InventoryRuntime:
     settings: InventoryApiSettings
     db: Database
     batcher: ReserveBatcher
+    admission: Admission
     identity_key: Ed25519PrivateKey
 
 
@@ -42,14 +44,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     identity_key = load_identity_key(settings)
     db = await Database.open(settings, application_name=APPLICATION_NAME)
     batcher = ReserveBatcher.from_settings(db, settings)
+    admission = Admission(db)
     app.state.inventory = InventoryRuntime(
-        settings=settings, db=db, batcher=batcher, identity_key=identity_key
+        settings=settings, db=db, batcher=batcher, identity_key=identity_key, admission=admission
     )
     readiness(app).add("postgres", db.ping)
     try:
         yield
     finally:
         readiness(app).remove("postgres")
+        await admission.redis.aclose()
         await batcher.aclose()
         await db.close()
 

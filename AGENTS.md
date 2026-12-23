@@ -40,3 +40,5 @@ Read this file and ARCHITECTURE.md first, then inspect Git history and status ex
 - P2.1. Local k6 checkout comparison in ARCHITECTURE.md. Use loadtest/sale.ts inside Docker.
 
 - P2.2. Catalog caches PostgreSQL results in process. Replay with docker compose exec catalog-projector python -m catalog.replay. Fresh rebuild and paused inventory verified.
+
+- P2.3. Rate and flash tests preconnect sockets before the burst. Verify Retry-After and X-Queue-Position.

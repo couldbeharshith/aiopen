@@ -11,7 +11,7 @@ Check off verified work as it lands. Keep production evidence separate from loca
 - [x] Capture local baseline, optimize checkout, compare identical workloads.
 - [x] Catalog projection, version guards, cache invalidation, ETag, replay and inventory isolation.
 - [x] Idempotent order and expiry notifications.
-- [ ] Rate limits, waiting room, backpressure, overload and recovery checks.
+- [x] Rate limits, waiting room, backpressure, overload and recovery checks.
 - [ ] Gateway routing, CORS, TLS and deployment configuration.
 - [ ] OpenAPI and all event schemas.
 - [ ] Correlated logs, business metrics, RED dashboard and log search.

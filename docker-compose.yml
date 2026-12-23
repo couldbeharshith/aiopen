@@ -44,6 +44,15 @@ x-python-env: &python-env
   OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_traceidratio}
   OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
   KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-redpanda:9092}
+x-limits: &limits
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  MAX_IN_FLIGHT: ${MAX_IN_FLIGHT:-512}
+  RATE_LIMIT_USER_RPS: ${RATE_LIMIT_USER_RPS:-20}
+  RATE_LIMIT_USER_BURST: ${RATE_LIMIT_USER_BURST:-40}
+  RATE_LIMIT_IP_RPS: ${RATE_LIMIT_IP_RPS:-5000}
+  RATE_LIMIT_IP_BURST: ${RATE_LIMIT_IP_BURST:-10000}
+  RATE_LIMIT_LOGIN_IP_RPS: ${RATE_LIMIT_LOGIN_IP_RPS:-2}
+  RATE_LIMIT_LOGIN_IP_BURST: ${RATE_LIMIT_LOGIN_IP_BURST:-20}
 x-inventory-env: &inventory-env
   <<: *python-env
   DATABASE_URL: postgresql://inventory:${INVENTORY_DB_PASSWORD:?set INVENTORY_DB_PASSWORD in .env}@postgres:5432/inventory
@@ -212,7 +221,9 @@ services:
       args:
         SERVICE: inventory
     environment:
-      <<: *inventory-env
+      <<: [*inventory-env, *limits]
+      ADMISSION_RATE: ${ADMISSION_RATE:-50}
+      ADMISSION_PASS_TTL_S: ${ADMISSION_PASS_TTL_S:-120}
       EVAL_ENABLED: ${EVAL_ENABLED:-false}
       SECRETS_DIR: /run/secrets
       ACCESS_TOKEN_TTL_S: ${ACCESS_TOKEN_TTL_S:-86400}
@@ -282,7 +293,7 @@ services:
       dockerfile: docker/python.Dockerfile
       args: {SERVICE: checkout}
     environment:
-      <<: *python-env
+      <<: [*python-env, *limits]
       DATABASE_URL: postgresql://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/checkout
       INVENTORY_INTERNAL_URL: ${INVENTORY_INTERNAL_URL:-http://inventory-api:8000}
       INVENTORY_ATTACH_TIMEOUT_MS: ${INVENTORY_ATTACH_TIMEOUT_MS:-800}

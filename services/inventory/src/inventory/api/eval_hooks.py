@@ -4,10 +4,12 @@ from typing import Annotated
 
 from fastapi import Query
 from pydantic import BaseModel, ConfigDict, Field
+from redis.exceptions import RedisError
 
 from common.app import OrjsonResponse, create_router
 from common.logging import get_logger
 from common.problems import ProblemError
+from inventory.admission import sku_key
 from inventory.api.fields import SKU_PART_MAX_LENGTH, SkuPart, problem
 from inventory.api.runtime import Runtime
 from inventory.identity import issue_eval_users
@@ -83,6 +85,14 @@ async def eval_setup(body: EvalSetupRequest, runtime: Runtime) -> OrjsonResponse
         price_paise=body.price,
     )
     runtime.batcher.forget(body.store_id, body.product_id)
+    key = sku_key(body.store_id, body.product_id)
+    try:
+        async with runtime.admission.redis.pipeline() as pipe:
+            pipe.set(key, str(int(body.flash)), ex=60)
+            pipe.delete("queue:" + key, "used:" + key)
+            await pipe.execute()
+    except RedisError:
+        _log.warning("flash.cache_unavailable")
     users = (
         await asyncio.to_thread(
             issue_eval_users,
