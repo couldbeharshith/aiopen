@@ -2,9 +2,18 @@
 
 The hiring challenge rewards zero oversell, sustained checkout throughput and a catalog that tracks stock within seconds. Keep the review path short. Prefer direct SQL, small typed modules and comments explaining races. ARCHITECTURE.md describes the system and records each completed task in the same commit.
 
+## New thread handoff
+
+Read this file and ARCHITECTURE.md first, then inspect Git history and status excluding temp/. The user explicitly authorized Python, Docker-only execution, focused tests, simplifying the existing plan and meaningful commits and pushes to origin/main. Phase 1 is complete. Stop for review until the user explicitly starts Phase 2. Do not automatically start another phase based on dates. The user wants a clean, high-performance project a hiring judge can navigate in ten minutes.
+
+- As of Dec 23, pushed e85569e (inventory) and e7d8ab8 (payments). Docker reproduced the last-unit 409 bug before the fix. Last-unit replay, 80 requests for 17 units, and the HMAC raw-byte and timestamp test passed locally. No deployment or load numbers yet.
+- Local .env already exists with independent random credentials and one Gemini key. Keep it and secrets/ private. User permits editing .env. Never mount the whole .env in a service. Use LLM_API_KEY, LLM_BASE_URL and LLM_MODEL via the OpenAI Python client in Phase 3. Do not call the LLM for checkout.
+- Leave unrelated edits alone, especially migrations/.gitkeep. Inventory SQL and batcher live in services/inventory. Payment callback and cancel logic live in services/payment_mock/src/payment_mock/api/main.py. Shared signing lives in libs/common/src/common/webhooks.py. Real Compose regression checks live in scripts/test_flow.py.
+- No Azure VM exists. Ask the user for one only when needed. Vercel is the later Next.js target. Reserve Dec 26 and 27 for refinement. The repo was private when inspected. Verify actual remote state before release.
+
 ## Scope and acceptance
 
-- Phase 1 (Dec 23, active). Real PostgreSQL contention must never grant more than seeded stock. Retries must replay successful reservations even after sellout. Complete the authenticated checkout, durable mock payment and signed webhook flow. Prove success, decline, timeout, duplicate delivery and compensation in Docker. Stop for review.
+- Phase 1 (Dec 23, built). Real PostgreSQL contention must never grant more than seeded stock. Retries must replay successful reservations even after sellout. Complete the authenticated checkout, durable mock payment and signed webhook flow. Prove success, decline, timeout, duplicate delivery and compensation in Docker. Stop for review.
 - Phase 2 (Dec 24, pending approval). Catalog projection, caching, replay, notifications, limits, waiting room, backpressure, gateway, contracts, RED dashboard and a first deployment benchmark. Ask before provisioning Azure. Budget is USD 100 through January 31. Host is harshith-aiopen.duckdns.org.
 - Phase 3 (Dec 25, pending approval). Gemini Flash through the OpenAI SDK, DLQ replay, consumer recovery, nearest store, velocity suggestions, Helm and Next.js demo on Vercel. Demonstrate 500 stores, 20 products and 50,000 units.
 - Dec 26–27. Reconcile real k6 results, fix defects, review secrets and public links, finish README (setup, env, demo login, feature status, AI usage), verify incognito access. Deadline Dec 27 at 23:59 IST. Keep the deployment live through Jan 31.
@@ -16,7 +25,10 @@ The hiring challenge rewards zero oversell, sustained checkout throughput and a 
 - Never access temp/. Use gitignored agent_temp/ for scratch, then clean up. Keep .kiro/ local. The old plan there is superseded. Preserve unrelated user edits.
 - Secrets stay in ignored .env and secrets/. Keep .env.example synchronized. Only the mandated public webhook test secret whsec_aiopen_r2_test belongs in Git. Never print expanded Compose configuration or credentials.
 - Start with docker compose up -d --build --wait after configuring .env and generating keys. Build tooling with docker compose build checks. Run docker compose run --rm --no-deps checks pytest scripts/test_flow.py against the local stack with EVAL_ENABLED=true. It creates isolated test SKUs.
-- Inventory API and worker are built. The worker and API share a Docker build. The sold-out shortcut only handles unkeyed requests. Payment Mock persists each intent and callback deadline. Cancellation refunds a capture or leaves a tombstone. Checkout is next.
+- Inventory API and worker are built. The worker and API share a Docker build. The sold-out shortcut only handles unkeyed requests. Payment Mock persists each intent and callback deadline. Cancellation refunds a capture or leaves a tombstone. Checkout API, saga and worker live in services/checkout/src/checkout/{api/main.py,saga.py,worker/main.py}. Shared worker supervision lives in libs/common/src/common/worker.py.
+- Verified locally with six concurrent checkout requests using two keys for one reservation. Exactly one order and one payment intent. The signed callback confirmed stock. Forced decline released the hold. A three-second payment window with a 30-second callback delay refunded the capture. Defaults restored. There is no gateway yet. Run tests inside the network.
+- Repeat compensation tests locally by temporarily overriding DECLINE_RATE=1 on payment-mock for EXPECTED_ORDER=FAILED, or PAYMENT_WINDOW_S=3 on inventory-api and WEBHOOK_MIN_DELAY_S=WEBHOOK_MAX_DELAY_S=30 on payment-mock for EXPECTED_ORDER=REFUNDED. Recreate affected services with docker compose up -d --no-deps --wait. Pass the expected outcome using docker compose run --rm --no-deps -e EXPECTED_ORDER=FAILED checks pytest scripts/test_flow.py -k checkout. Always restore the original service environment afterward.
+- The Gitleaks exception for f68dda07 matches only a specific Python type annotation in inventory/api/runtime.py. Do not broaden it. The CI suite checks libraries, builds and history. Run the full Docker flow separately (the TTL case takes two minutes).
 
 ## Contracts and invariants
 

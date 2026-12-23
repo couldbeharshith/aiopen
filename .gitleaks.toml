@@ -7,3 +7,10 @@ useDefault = true
 description = "Webhook test secret published in the hackathon brief"
 regexTarget = "match"
 regexes = ['''whsec_aiopen_r2_test''']
+
+[[allowlists]]
+description = "Inventory runtime type annotation in f68dda07"
+condition = "AND"
+paths = ['''^services/inventory/src/inventory/api/runtime\.py$''']
+regexTarget = "line"
+regexes = ['''^\s*identity_key: Ed25519PrivateKey\s*$''']

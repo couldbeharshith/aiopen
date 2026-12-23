@@ -245,7 +245,7 @@ services:
     deploy:
       replicas: 2
     stop_grace_period: 30s
-    healthcheck:
+    healthcheck: &worker-health
       test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:9000/metrics', timeout=2)"]
       interval: 5s
       timeout: 3s
@@ -274,6 +274,42 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  checkout-api:
+    <<: *python-service
+    image: blinkut/checkout:local
+    build: &checkout-build
+      context: .
+      dockerfile: docker/python.Dockerfile
+      args: {SERVICE: checkout}
+    environment:
+      <<: *python-env
+      DATABASE_URL: postgresql://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/checkout
+      INVENTORY_INTERNAL_URL: ${INVENTORY_INTERNAL_URL:-http://inventory-api:8000}
+      INVENTORY_ATTACH_TIMEOUT_MS: ${INVENTORY_ATTACH_TIMEOUT_MS:-800}
+      RESERVATION_GRACE_S: ${RESERVATION_GRACE_S:-60}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?set WEBHOOK_SECRET}
+      WEBHOOK_TOLERANCE_S: ${WEBHOOK_TOLERANCE_S:-300}
+    secrets: [jwks.json, service-checkout.pem]
+    healthcheck: *api-health
+    deploy:
+      replicas: 2
+
+  checkout-worker:
+    <<: *python-service
+    image: blinkut/checkout:local
+    build: *checkout-build
+    command: [checkout-worker]
+    environment:
+      <<: *python-env
+      DATABASE_URL: postgresql://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/checkout
+      PAYMENT_MOCK_URL: ${PAYMENT_MOCK_URL:-http://payment-mock:8000}
+      PAYMENT_INTENT_TIMEOUT_MS: ${PAYMENT_INTENT_TIMEOUT_MS:-300}
+      SAGA_RUNNER_INTERVAL_MS: ${SAGA_RUNNER_INTERVAL_MS:-200}
+    secrets: [service-checkout.pem]
+    stop_grace_period: 30s
+    healthcheck: *worker-health
+    deploy:
+      replicas: 2
 volumes:
   postgres-data:
   redis-data:

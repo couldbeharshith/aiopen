@@ -1,10 +1,15 @@
 """Run inside the Compose network with EVAL_ENABLED=true."""
 
 import asyncio
+import os
+import time
 from uuid import uuid4
 
 import httpx
 import pytest
+from pydantic import SecretStr
+
+from common.webhooks import sign
 
 INVENTORY = "http://inventory-api:8000/api"
 CHECKOUT = "http://checkout-api:8000/api"
@@ -57,3 +62,84 @@ async def test_single_sku_contention(client):
     counts = await stats(client, sku)
     assert counts["available"] == counts["oversell_count"] == 0
     assert counts["held"] == 17
+
+
+async def checkout(client, user, reservation, key):
+    return await client.post(
+        f"{CHECKOUT}/checkout",
+        json={"reservation_id": reservation},
+        headers={**user, "Idempotency-Key": key},
+    )
+
+
+async def callback(client, order, amount=None, event_id=None):
+    payload = {
+        "event_id": event_id or str(uuid4()),
+        "type": "payment.succeeded",
+        "order_id": order["id"],
+        "amount_paise": order["amount_paise"] if amount is None else amount,
+    }
+    request = client.build_request("POST", f"{CHECKOUT}/payments/webhook", json=payload)
+    request.headers["X-Signature"] = sign(
+        SecretStr(os.environ["WEBHOOK_SECRET"]), request.content, int(time.time())
+    )
+    return await client.send(request)
+
+
+async def wait_for_order(client, user, order, sku, expected):
+    url = f"{CHECKOUT}/orders/{order['id']}"
+    status, counts = None, {}
+    for _ in range(100):
+        response = await client.get(url, headers=user)
+        status = response.raise_for_status().json()["status"]
+        counts = await stats(client, sku)
+        if status == expected and counts["held"] == 0:
+            assert counts["oversell_count"] == 0
+            assert counts["confirmed"] == int(expected == "CONFIRMED")
+            assert counts["available"] == int(expected != "CONFIRMED")
+            return
+        await asyncio.sleep(0.2)
+    pytest.fail(f"expected {expected}, got {status}, stock {counts}")
+
+
+async def test_checkout(client):
+    sku, (user, other) = await seed(client, users=2)
+    reservation = (await reserve(client, sku, user)).raise_for_status().json()["reservation_id"]
+    assert (await checkout(client, other, reservation, "other")).status_code == 404
+    results = await asyncio.gather(
+        *(checkout(client, user, reservation, k) for k in ["first"] * 5 + ["second"])
+    )
+    assert {r.status_code for r in results} == {201}
+    assert len({r.json()["id"] for r in results}) == 1
+    order = results[0].json()
+    url = f"{CHECKOUT}/orders/{order['id']}"
+    assert (await client.get(url, headers=other)).status_code == 404
+    assert (await client.get(url)).status_code == 401
+    assert (await checkout(client, user, str(uuid4()), "first")).status_code == 422
+    assert (await client.post(f"{CHECKOUT}/payments/webhook", json={})).status_code == 401
+    assert (await callback(client, order, amount=order["amount_paise"] + 1)).status_code == 409
+
+    expected = os.getenv("EXPECTED_ORDER", "CONFIRMED")
+    await wait_for_order(client, user, order, sku, expected)
+    replay = await checkout(client, user, reservation, "first")
+    assert replay.json()["id"] == order["id"]
+    assert replay.headers["Idempotent-Replayed"] == "true"
+    event_id = str(uuid4())
+    for _ in range(2):
+        assert (await callback(client, order, event_id=event_id)).status_code == 204
+    await wait_for_order(client, user, order, sku, expected)
+
+
+async def test_hold_expires(client):
+    sku, (user,) = await seed(client)
+    held = (await reserve(client, sku, user)).raise_for_status().json()
+    counts = {}
+    for _ in range(260):
+        counts = await stats(client, sku)
+        if counts["held"] == 0:
+            break
+        await asyncio.sleep(0.5)
+    assert counts["available"] == 1
+    result = await checkout(client, user, held["reservation_id"], "too-late")
+    assert result.status_code == 409
+    assert (await reserve(client, sku, user)).status_code == 201

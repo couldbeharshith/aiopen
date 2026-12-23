@@ -1,7 +1,194 @@
-from common.app import create_app
-from common.server import serve
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from typing import Annotated
+from uuid import UUID
 
-app = create_app("checkout", title="Checkout_Service")
+import httpx
+from fastapi import FastAPI, Header, Request, Response
+from pydantic import BaseModel, Field, ValidationError
+
+from checkout.saga import emit, payment_received
+from common.app import create_app, create_router, readiness
+from common.auth import (
+    AuthSettings,
+    CurrentUser,
+    install_auth,
+    load_access_token_verifier,
+    load_service_token_signer,
+)
+from common.context import current_correlation_id, new_correlation_id
+from common.db import Database, DatabaseSettings
+from common.events import order_id_for
+from common.problems import ProblemError
+from common.server import serve
+from common.webhooks import PaymentEvent, WebhookSettings, verify
+
+
+class Settings(DatabaseSettings, AuthSettings, WebhookSettings):
+    inventory_internal_url: str
+    inventory_attach_timeout_ms: int = Field(default=800, gt=0)
+    reservation_grace_s: int = Field(default=60, ge=0)
+
+
+class Checkout(BaseModel):
+    reservation_id: UUID
+
+
+class Order(BaseModel):
+    id: UUID
+    reservation_id: UUID
+    status: str
+    amount_paise: int
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = Settings()  # pyright: ignore[reportCallIssue]
+    install_auth(app, access_verifier=load_access_token_verifier(settings))
+    app.state.signer = load_service_token_signer(settings, "checkout")
+    app.state.checkout = settings
+    db = await Database.open(settings, application_name="checkout-api")
+    app.state.db = db
+    readiness(app).add("postgres", db.ping)
+    try:
+        async with httpx.AsyncClient(
+            base_url=settings.inventory_internal_url,
+            timeout=settings.inventory_attach_timeout_ms / 1000,
+        ) as client:
+            app.state.inventory = client
+            yield
+    finally:
+        await db.close()
+
+
+router = create_router()
+
+
+async def attach(state, reservation_id, order_id, user_id, correlation):
+    headers = state.signer.authorization_header("inventory")
+    headers["X-Correlation-ID"] = correlation
+    try:
+        response = await state.inventory.post(
+            f"/internal/reservations/{reservation_id}/attach",
+            json={"order_id": str(order_id), "user_id": str(user_id)},
+            headers=headers,
+        )
+        if response.status_code == 404:
+            raise ProblemError(404, "NOT_FOUND", "Unknown reservation.")
+        if response.status_code == 409:
+            raise ProblemError(409, "RESERVATION_NOT_ACTIVE", "Reservation no longer active.")
+        if response.status_code == 429:
+            raise ProblemError(429, "OVERLOADED", "Retry checkout.", headers={"Retry-After": "1"})
+        response.raise_for_status()
+        return response.json()
+    except httpx.HTTPError:
+        raise ProblemError(
+            503, "INVENTORY_UNAVAILABLE", "Retry checkout.", headers={"Retry-After": "1"}
+        ) from None
+
+
+@router.post("/api/checkout", status_code=201)
+async def checkout(
+    body: Checkout,
+    user: CurrentUser,
+    request: Request,
+    response: Response,
+    key: Annotated[str, Header(alias="Idempotency-Key", pattern=r"^[!-~]{1,255}$")],
+) -> Order:
+    state = request.app.state
+    db: Database = state.db
+    user_id = UUID(user.sub)
+    reservation = body.reservation_id
+    order_id = order_id_for(reservation)
+    # Persist the binding before attach. No database lock spans a network request.
+    async with db.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO checkout_keys VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+            user_id,
+            key,
+            reservation,
+        )
+        binding = await conn.fetchval(
+            "SELECT reservation_id FROM checkout_keys WHERE user_id=$1 AND key=$2", user_id, key
+        )
+        if binding != reservation:
+            raise ProblemError(422, "IDEMPOTENCY_KEY_REUSED", "Key bound to another reservation.")
+        existing = await conn.fetchrow(
+            "SELECT * FROM orders WHERE id=$1 AND user_id=$2", order_id, user_id
+        )
+        if existing:
+            response.headers["Idempotent-Replayed"] = "true"
+            return Order.model_validate(dict(existing))
+
+    correlation = current_correlation_id() or new_correlation_id()
+    try:
+        details = await attach(state, reservation, order_id, user_id, correlation)
+    except ProblemError as exc:
+        # A concurrent checkout may have confirmed the hold while attach was in flight.
+        if exc.status != 409:
+            raise
+        async with db.acquire() as conn:
+            existing = await conn.fetchrow(
+                "SELECT * FROM orders WHERE id=$1 AND user_id=$2", order_id, user_id
+            )
+        if not existing:
+            raise
+        response.headers["Idempotent-Replayed"] = "true"
+        return Order.model_validate(dict(existing))
+    deadline = datetime.fromisoformat(details["expires_at"]) - timedelta(
+        seconds=state.checkout.reservation_grace_s
+    )
+    async with db.transaction() as conn:
+        order = await conn.fetchrow(
+            """INSERT INTO orders(id,reservation_id,user_id,store_id,product_id,qty,
+                                  amount_paise,correlation_id,deadline)
+               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING *""",
+            order_id,
+            reservation,
+            user_id,
+            details["store_id"],
+            details["product_id"],
+            details["qty"],
+            details["amount_paise"],
+            correlation,
+            deadline,
+        )
+        if order:
+            await emit(conn, order)
+        else:
+            response.headers["Idempotent-Replayed"] = "true"
+            order = await conn.fetchrow(
+                "SELECT * FROM orders WHERE id=$1 AND user_id=$2", order_id, user_id
+            )
+            if not order:
+                raise ProblemError(404, "NOT_FOUND", "Unknown order.")
+        return Order.model_validate(dict(order))
+
+
+@router.get("/api/orders/{id}")
+async def get_order(id: UUID, user: CurrentUser, request: Request) -> Order:
+    db: Database = request.app.state.db
+    async with db.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT * FROM orders WHERE id=$1 AND user_id=$2", id, UUID(user.sub)
+        )
+        if not row:
+            raise ProblemError(404, "NOT_FOUND", "Unknown order.")
+        return Order.model_validate(dict(row))
+
+
+@router.post("/api/payments/webhook", status_code=204)
+async def webhook(request: Request, signature: Annotated[str, Header(alias="X-Signature")] = ""):
+    raw = await request.body()
+    verify(request.app.state.checkout, raw, signature)
+    try:
+        event = PaymentEvent.model_validate_json(raw)
+    except ValidationError:
+        raise ProblemError(422, "INVALID_PAYMENT", "Invalid payment event.") from None
+    await payment_received(request.app.state.db, event)
+
+
+app = create_app("checkout", [router], lifespan, title="Checkout")
 
 
 def run() -> None:
