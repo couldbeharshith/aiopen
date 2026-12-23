@@ -1,6 +1,6 @@
 # Blinkut Flash Sale
 
-**Phase 1 · local Docker Compose.** Inventory, checkout and mock payments run against PostgreSQL 18 and a single Redpanda broker. Deployment and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
+**Phase 2 · local Docker Compose.** Inventory, checkout, catalog, notifications and mock payments run against PostgreSQL 18 and a single Redpanda broker. Deployment and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
 
 ## Ten-minute review
 
@@ -12,8 +12,14 @@
 
 ```mermaid
 flowchart LR
-    C[Compose test client] --> I[Inventory API ×3]
-    C --> K[Checkout API ×2]
+    C[Client or k6] --> G[Caddy]
+    G --> I[Inventory API ×3]
+    G --> K[Checkout API ×2]
+    G --> Catalog
+    G --> Notifier
+    G --> Grafana
+    I --> Redis
+    K --> Redis
     K -->|attach| I
     I --> ID[(Inventory DB)]
     K --> KD[(Checkout DB)]
@@ -60,7 +66,7 @@ PostgreSQL enforces nonnegative counters and **available + held + confirmed = to
 
 The batcher starts immediately on an idle SKU. While one call runs, concurrent requests accumulate for the next batch of up to 256. One lock acquisition covers the batch. PostgreSQL resolves replays before allocating stock. Keyed requests bypass both 250 ms sold-out shortcuts so a retry of the final grant still succeeds. A 150 ms queue budget bounds waiting. The sweeper takes up to 500 due holds using SKIP LOCKED every 500 ms and drains full batches immediately.
 
-Reseeding advances the epoch and version, releases active reservations and emits new snapshots. The eval stats independently count held and confirmed units from reservation records. Inventory events contain versioned snapshots for a future monotonic read projection.
+Reseeding advances the epoch and version, releases active reservations and emits new snapshots. The eval stats independently count held and confirmed units from reservation records. Inventory events contain versioned snapshots for a monotonic read projection.
 
 ## Gateway and contracts
 
@@ -83,6 +89,14 @@ Docker forwards structured service output to Vector over a loopback-only Fluent 
 ## Local performance comparison
 
 On Dec 23, Docker Desktop hosted k6 and the Phase 1 stack. Each checkout run pre-reserved 400 units, then used 32 VUs against checkout-api directly. Excluding warmup, median p95 over three runs fell from 266.65 to 175.24 ms. Median active duration fell from 1.92 to 1.38 seconds (about 208 to 290 accepted checkouts/s). Durations ranged from 1.54–2.15 s before and 1.23–2.03 s after. All 2,400 orders confirmed with zero oversell. These short runs precede gateway, admission and projection overhead and do not establish sustained capacity.
+
+### Phase 2 gateway measurements · local only
+
+With the dashboard and admission controls enabled, three 32-VU bursts accepted and confirmed 400/400 each. Checkout initiation rates were 229, 173 and 257/s with p95 of 326, 455 and 297 ms. At a fixed 100/s for five seconds, 500/500 confirmed, p95 was 16.1 ms and no iterations dropped. No run here establishes sustained capacity or validates the 3,000/s target. The local load generator shares Docker Desktop with the whole stack.
+
+A separate 500-request hammer against 50 units returned 50 grants and 450 sold-out responses. A reduced festival run (5 stores, 4 products, 100 units) confirmed 100. Both had zero unexpected errors, oversell and counter mismatches. The full 500-store run is pending deployment. See [todo.md](todo.md) for commands. k6 reports iterations during the active window, excluding seeding and reconciliation. Checkout mode uses pre-reserved holds. Festival latency covers the final purchase request and reports listing latency separately.
+
+**Observed failure and fix.** One early checkout returned 500 after its transaction committed. asyncpg reused the acquisition timeout while resetting the connection. The pool now gives cleanup five seconds separately and discards timed-out connections without changing the transaction outcome. A later cold run shed two requests before attach. The API pools now open 8 inventory and 12 checkout connections per replica. Longer HTTP keepalive underperformed in three local comparisons and was reverted. Caddy discovers individual API replicas via DNS for round-robin routing.
 
 ## Checkout and recovery
 
@@ -108,7 +122,7 @@ sequenceDiagram
 ```
 
 - **Duplicate checkout.** The same user and key with a different reservation returns 422. Different keys for one reservation converge on the same order. Bindings persist for this demo. A crash between attach and order creation leaves a bounded hold. Retrying the same reservation recovers it, otherwise the sweeper releases it.
-- **Payment dispatch.** The action lives on the order row. Workers lease up to 64 due rows for three seconds with SKIP LOCKED. They release database locks before HTTP. Order version checks prevent stale responses from overwriting newer actions.
+- **Payment dispatch.** The action lives on the order row. Workers lease up to 64 due rows for three seconds with SKIP LOCKED. They release database locks before HTTP. One batched acknowledgement clears completed actions. Version checks prevent stale responses from overwriting newer actions.
 - **Signed callback.** The body contains event_id, order_id, amount_paise and type (payment.succeeded or payment.failed). X-Signature is t=&lt;unix&gt;,v1=&lt;hex HMAC-SHA256(secret, timestamp + "." + raw body)&gt;. The window is 300 seconds. A stable event ID deduplicates retries. The provider schedules delayed callbacks in PostgreSQL and retries failed delivery up to eight attempts.
 - **Timeout versus success.** The order lock serializes the webhook and timeout worker. A timely success moves to CONFIRMING. Only a reservation.confirmed event finalizes the order. The normal payment deadline is 600 seconds after attach with 60 seconds of inventory grace. Expiry or failure releases stock and schedules cancel. A late capture is refunded, never reallocated from another buyer. A cancel arriving before create leaves a cancellation row to prevent a later charge.
 - **Declines and rejected confirmations.** FAILED or EXPIRED orders issue an idempotent release command. The provider returns REFUNDED for a reversed capture. An already declined intent requires no refund. Repeated cancellation cannot reverse the same payment twice.
@@ -130,7 +144,7 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 | inventory.catalog.v1 | store:id or product:id | 6 | compact + 30 days |
 | checkout.orders.v1 | order_id | 12 | 30 days |
 
-[Event registry](libs/common/src/common/events.py) defines the envelope and payloads. Redpanda provides independent consumers, keyed ordering and retained events for replay. The single host and broker are failure domains. PostgreSQL hot-row contention, pool saturation and outbox growth are the first things to measure during load testing. A catalog must tolerate lag and serve its own projected state when inventory slows down.
+[Event registry](libs/common/src/common/events.py) defines the envelope and payloads. Redpanda provides independent consumers, keyed ordering and retained events for replay. The single host and broker are failure domains. PostgreSQL hot-row contention, pool saturation and outbox growth are the first things to measure during load testing. The catalog serves its last projected state when inventory slows down.
 
 ## Implementation status
 
@@ -140,7 +154,7 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 | P1.1 | Built. Seed, reserve, TTL, transitions, replay after sellout, Docker contention tests. |
 | P1.2 | Built. Durable mock payments, HMAC verification, cancellation and refunds. |
 | P1.3 | Built. Authenticated checkout, order lookup, saga, shared worker lifecycle and local flow tests. |
-| Phase 2 | Catalog, replay, notifications built. Planned work includes backpressure, waiting room, contracts, gateway, observability and first deployment measurements. |
+| Phase 2 | Built locally. Catalog, replay, notifications, admission, gateway, contracts, dashboard and k6. VM deployment and remote measurements pending. |
 | Phase 3 | Planned. AI operations, replay tooling, chaos, bonus features and demo UI. |
 
 
@@ -187,3 +201,5 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 - **P2.4** (2026-12-23): Caddy, production TLS override and generated OpenAPI and event schemas.
 
 - **P2.5** (2026-12-23): Grafana provisions Prometheus, Loki and 13 panels. Vector forwards structured logs.
+
+- **P2.6** (2026-12-23): k6 scenarios, reset timeout fix, batched action acknowledgements, verified service token reuse, warm pools and per-replica routing.

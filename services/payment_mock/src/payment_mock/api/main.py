@@ -40,17 +40,19 @@ async def create_intent(order_id: UUID, body: Payment, request: Request):
     db: Database = request.app.state.db
     delay = random.uniform(settings.webhook_min_delay_s, settings.webhook_max_delay_s)
     outcome = "DECLINED" if random.random() < settings.decline_rate else "CAPTURED"
-    async with db.transaction() as conn:
-        await conn.execute(
+    async with db.acquire() as conn:
+        row = await conn.fetchrow(
             """INSERT INTO intents(order_id, amount_paise, status, correlation_id, deliver_at)
-               VALUES ($1,$2,$3,$4,now()+$5*interval '1 second') ON CONFLICT DO NOTHING""",
+               VALUES ($1,$2,$3,$4,now()+$5*interval '1 second') ON CONFLICT DO NOTHING
+               RETURNING amount_paise, status""",
             order_id,
             body.amount_paise,
             outcome,
             current_correlation_id() or new_correlation_id(),
             delay,
         )
-        row = await conn.fetchrow("SELECT * FROM intents WHERE order_id=$1", order_id)
+        if row is None:
+            row = await conn.fetchrow("SELECT * FROM intents WHERE order_id=$1", order_id)
         if not row or row["amount_paise"] != body.amount_paise:
             raise ProblemError(409, "AMOUNT_MISMATCH", "Payment amount changed.")
         return {"status": row["status"]}
@@ -60,7 +62,7 @@ async def create_intent(order_id: UUID, body: Payment, request: Request):
 async def cancel(order_id: UUID, body: Payment, request: Request):
     db: Database = request.app.state.db
     # A cancellation may beat a delayed create. Keep a tombstone to prevent a later charge.
-    async with db.transaction() as conn:
+    async with db.acquire() as conn:
         status = await conn.fetchval(
             """INSERT INTO intents(order_id,amount_paise,status,correlation_id)
                VALUES ($1,$2,'CANCELLED',$3)

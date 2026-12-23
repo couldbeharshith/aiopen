@@ -1,38 +1,56 @@
 {$SITE_ADDRESS::80} {
-    encode zstd gzip
-    header {
-        -Server
-        X-Content-Type-Options nosniff
-    }
-    @cors header Origin {$ALLOWED_ORIGINS:http://localhost:3000}
-    header @cors {
-        Access-Control-Allow-Origin "{http.request.header.Origin}"
-        Access-Control-Allow-Methods "GET, POST, OPTIONS"
-        Access-Control-Allow-Headers "Authorization, Content-Type, Idempotency-Key, If-None-Match, X-Correlation-ID"
-        Access-Control-Expose-Headers "ETag, Retry-After, X-Queue-Position, X-Correlation-ID, Idempotent-Replayed"
-        +Vary Origin
-    }
-    @options method OPTIONS
-    @disabled {
-        path /api/eval/*
-        expression `"{$EVAL_ENABLED:false}" != "true"`
-    }
-    route {
-        request_header X-Real-IP {remote_host}
-        respond @disabled 404
-        respond @options 204
-        reverse_proxy /api/stores/*/products catalog-api:8000
-        reverse_proxy /api/notifications notifier:8000
-        @inventory path /api/cart/reserve /api/eval/* /api/auth/demo-login
-        reverse_proxy @inventory inventory-api:8000
-        @checkout path /api/checkout /api/orders/* /api/payments/webhook
-        reverse_proxy @checkout checkout-api:8000
-        reverse_proxy /grafana/* grafana:3000
-        handle_path /docs/* {
-            root * /srv/docs
-            file_server
-        }
-        respond /healthz "ok"
-        respond 404
-    }
+	encode zstd gzip
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+	}
+	@cors header Origin {$ALLOWED_ORIGINS:http://localhost:3000}
+	header @cors {
+		Access-Control-Allow-Origin "{http.request.header.Origin}"
+		Access-Control-Allow-Methods "GET, POST, OPTIONS"
+		Access-Control-Allow-Headers "Authorization, Content-Type, Idempotency-Key, If-None-Match, X-Correlation-ID"
+		Access-Control-Expose-Headers "ETag, Retry-After, X-Queue-Position, X-Correlation-ID, Idempotent-Replayed"
+		+Vary Origin
+	}
+	@options method OPTIONS
+	@disabled {
+		path /api/eval/*
+		expression `"{$EVAL_ENABLED:false}" != "true"`
+	}
+	route {
+		request_header X-Real-IP {remote_host}
+		respond @disabled 404
+		respond @options 204
+		reverse_proxy /api/stores/*/products {
+			dynamic a catalog-api 8000 {
+				refresh 2s
+				versions ipv4
+			}
+			lb_policy round_robin
+		}
+		reverse_proxy /api/notifications notifier:8000
+		@inventory path /api/cart/reserve /api/eval/* /api/auth/demo-login
+		reverse_proxy @inventory {
+			dynamic a inventory-api 8000 {
+				refresh 2s
+				versions ipv4
+			}
+			lb_policy round_robin
+		}
+		@checkout path /api/checkout /api/orders/* /api/payments/webhook
+		reverse_proxy @checkout {
+			dynamic a checkout-api 8000 {
+				refresh 2s
+				versions ipv4
+			}
+			lb_policy round_robin
+		}
+		reverse_proxy /grafana/* grafana:3000
+		handle_path /docs/* {
+			root * /srv/docs
+			file_server
+		}
+		respond /healthz "ok"
+		respond 404
+	}
 }

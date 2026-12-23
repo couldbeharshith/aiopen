@@ -10,6 +10,7 @@ from asyncpg import exceptions as pg_errors
 from asyncpg.pool import PoolConnectionProxy
 from pydantic import Field, SecretStr
 
+from common.logging import get_logger
 from common.problems import ProblemError
 from common.settings import ServiceSettings
 
@@ -171,7 +172,12 @@ class Database:
                 raise DatabaseUnavailable() from exc
             raise
         finally:
-            await self.pool.release(conn)
+            # asyncpg inherits acquire's queue timeout unless reset gets its own budget.
+            try:
+                await self.pool.release(conn, timeout=5.0)
+            except TimeoutError:
+                # asyncpg discards the connection. The transaction result is already final.
+                get_logger().warning("db.reset_timeout")
 
     @asynccontextmanager
     async def transaction(

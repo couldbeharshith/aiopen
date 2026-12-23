@@ -77,6 +77,7 @@ def configure_logging(service: str, level: str = "INFO") -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level_number)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     for name in _HANDLER_OWNING_LOGGERS:
         owned = logging.getLogger(name)
         owned.handlers.clear()

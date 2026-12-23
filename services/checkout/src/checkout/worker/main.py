@@ -54,17 +54,25 @@ async def send_action(client, db, signer, order):
             correlation_id=order["correlation_id"],
         )
         return
-    async with db.transaction() as conn:
-        if order["action"] == "cancel" and response.json()["status"] == "REFUNDED":
+    if order["action"] == "cancel" and response.json()["status"] == "REFUNDED":
+        async with db.transaction() as conn:
             await transition(conn, order, "REFUNDED", "capture_reversed")
-        else:
-            await conn.execute(
-                """UPDATE orders SET action=NULL,run_at=NULL
-                   WHERE id=$1 AND version=$2 AND action=$3""",
-                order["id"],
-                order["version"],
-                order["action"],
-            )
+        return None
+    return order
+
+
+async def acknowledge(db: Database, completed):
+    if not completed:
+        return
+    # Webhooks can race this batch. Only clear actions whose versions still match.
+    async with db.acquire() as conn:
+        await conn.execute(
+            """UPDATE orders o SET action=NULL,run_at=NULL
+               FROM unnest($1::uuid[], $2::bigint[]) AS done(id,version)
+               WHERE o.id=done.id AND o.version=done.version""",
+            [row["id"] for row in completed],
+            [row["version"] for row in completed],
+        )
 
 
 async def actions(db: Database, settings: Settings):
@@ -75,7 +83,8 @@ async def actions(db: Database, settings: Settings):
         while True:
             rows = await claim_actions(db)
             if rows:
-                await asyncio.gather(*(send_action(client, db, signer, row) for row in rows))
+                sent = await asyncio.gather(*(send_action(client, db, signer, row) for row in rows))
+                await acknowledge(db, [row for row in sent if row is not None])
             else:
                 await asyncio.sleep(settings.saga_runner_interval_ms / 1000)
 

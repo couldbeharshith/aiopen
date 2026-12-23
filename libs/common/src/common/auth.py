@@ -268,7 +268,17 @@ class ServiceTokenVerifier:
         self._leeway_s = leeway_s
         self._clock = clock
 
+        self._verified: OrderedDict[str, ServiceClaims] = OrderedDict()
+
     def verify(self, token: str, allowed_callers: frozenset[str]) -> ServiceClaims:
+        now = self._clock()
+        cached = self._verified.get(token)
+        if (
+            cached
+            and cached.iss in allowed_callers
+            and (cached.iat - self._leeway_s <= now < cached.exp + self._leeway_s)
+        ):
+            return cached
         if len(token) > MAX_TOKEN_LENGTH:
             raise TokenError("Token is too long.")
         try:
@@ -287,11 +297,15 @@ class ServiceTokenVerifier:
             issuer=caller,
             required=_SERVICE_REQUIRED_CLAIMS,
             leeway_s=self._leeway_s,
-            now=self._clock(),
+            now=now,
         )
-        return ServiceClaims(
+        claims = ServiceClaims(
             iss=caller, aud=self.service_name, iat=payload["iat"], exp=payload["exp"]
         )
+        self._verified[token] = claims
+        if len(self._verified) > 64:
+            self._verified.popitem(last=False)
+        return claims
 
 
 def _b64url_decode(value: str) -> bytes:

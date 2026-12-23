@@ -161,7 +161,17 @@ def test_property_11_service_token_round_trip_and_audience(
             service, TRUSTED_SERVICE_KEYS, leeway_s=SERVICE_LEEWAY_S, clock=lambda: at
         )
 
-    claims = verifier(audience, issued_at).verify(token, frozenset({caller}))
+    now = issued_at
+    cached = ServiceTokenVerifier(
+        audience, TRUSTED_SERVICE_KEYS, leeway_s=SERVICE_LEEWAY_S, clock=lambda: now
+    )
+    claims = cached.verify(token, frozenset({caller}))
+    assert cached.verify(token, frozenset({caller})) == claims
+    with pytest.raises(TokenError):
+        cached.verify(token, SERVICE_NAMES - {caller})
+    now = expired_at
+    with pytest.raises(TokenError):
+        cached.verify(token, frozenset({caller}))
 
     assert claims == ServiceClaims(
         iss=caller, aud=audience, iat=issued_at, exp=issued_at + SERVICE_TTL_S

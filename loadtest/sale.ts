@@ -8,67 +8,130 @@ const checkout = __ENV.CHECKOUT || base;
 const mode = __ENV.MODE || "smoke";
 const n = Number(__ENV.N || (mode === "smoke" ? 5 : 500));
 const vus = Math.min(n, Number(__ENV.VUS || 32));
-const elapsed = new Trend("sale_elapsed_ms", true);
+const rate = Number(__ENV.RATE || 0);
+const festival = mode === "festival";
+const stores = festival ? Number(__ENV.STORES || 500) : 1;
+const products = festival ? Number(__ENV.PRODUCTS || 20) : 1;
+const stock = festival ? 5 : mode === "hammer" ? Math.ceil(n / 10) : n;
+
+if (!["smoke", "hammer", "checkout", "festival"].includes(mode) ||
+    ![stores, products, n, vus].every(x => Number.isInteger(x) && x > 0) ||
+    !Number.isInteger(rate) || rate < 0 || (rate && n % rate !== 0)) {
+  throw Error("Choose a valid MODE and positive sizes. RATE must divide N.");
+}
+
+const attempted = new Counter("attempted");
 const accepted = new Counter("accepted");
 const shed = new Counter("shed");
 const sold = new Counter("sold_out");
 const errors = new Rate("unexpected_errors");
 const latency = new Trend("operation_ms", true);
+const elapsed = new Trend("sale_elapsed_ms", true);
 const oversell = new Counter("oversell");
-const rate = Number(__ENV.RATE || 0);
+const mismatch = new Counter("mismatches");
+const reserved = new Counter("held");
+const confirmed = new Counter("confirmed");
+const reads = new Trend("listing_ms", true);
+
 export const options = {
-  scenarios: { sale: rate ? {
-    executor:"constant-arrival-rate", rate, timeUnit:"1s", duration: Math.floor(n/rate)+"s",
-    preAllocatedVUs:vus, maxVUs:vus,
-  } : {executor:"shared-iterations", vus, iterations:n, maxDuration:"120s"} },
-  thresholds: {unexpected_errors:["rate==0"], oversell:["count==0"], accepted:["count>0"]},
-  batchPerHost:32, setupTimeout:"120s", teardownTimeout:"120s"
+  scenarios: {
+    sale: rate ? {
+      executor: "constant-arrival-rate", rate, timeUnit: "1s", duration: n / rate + "s",
+      preAllocatedVUs: vus, maxVUs: vus,
+    } : { executor: "shared-iterations", vus, iterations: n, maxDuration: "120s" },
+  },
+  thresholds: {
+    attempted: ["count==" + n],
+    unexpected_errors: ["rate==0"], oversell: ["count==0"], mismatches: ["count==0"],
+    accepted: [mode === "smoke" ? "count==" + n : "count>0"],
+    ...(mode === "smoke" ? { confirmed: ["count==" + n] } : {}),
+    ...(mode === "hammer" ? { held: ["count==" + stock] } : {}),
+    ...(rate ? { dropped_iterations: ["count==0"] } : {}),
+  },
+  batchPerHost: 32, setupTimeout: "10m", teardownTimeout: "10m",
+  systemTags: ["status", "method", "name", "scenario", "expected_response"],
 };
 
-function params(token="", key="") {
-  return {headers:{"Content-Type":"application/json",
-    ...(token ? {Authorization:"Bearer "+token} : {}),
-    ...(key ? {"Idempotency-Key":key} : {})}};
+function params(name: string, token = "", key = "") {
+  return {
+    tags: { name },
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: "Bearer " + token } : {}),
+      ...(key ? { "Idempotency-Key": key } : {}),
+    },
+  };
+}
+
+function sku(run: string, index: number) {
+  return {
+    store_id: run + "-" + index % stores,
+    product_id: run + "-p" + Math.floor(index / stores) % products,
+  };
+}
+
+function batches(count: number, make, consume) {
+  for (let i = 0; i < count; i += 32) {
+    const batch = Array.from({ length: Math.min(32, count - i) }, (_, j) => make(i + j));
+    http.batch(batch).forEach((response, j) => consume(response, i + j));
+  }
 }
 
 export function setup() {
-  const sku = {store_id:"bench-"+Date.now(), product_id:"sale"};
-  const stock = mode === "hammer" ? Math.ceil(n/10) : n;
-  const seed = http.post(base+"/api/eval/setup", JSON.stringify({...sku,stock,users:Math.min(n,1000)}), params());
-  if(seed.status !== 200) throw Error("seed "+seed.status);
-  const tokens = seed.json().users.map(u=>u.token);
-  const reservations:string[] = [];
-  if(mode === "checkout") {
-    for(let i=0;i<n;i+=32) {
-      const batch = Array.from({length:Math.min(32,n-i)}, (_,j)=>[
-        "POST",base+"/api/cart/reserve", JSON.stringify({...sku,qty:1}), params(tokens[(i+j)%tokens.length])
-      ]);
-      for(const r of http.batch(batch)) {
-        if(r.status!==201) throw Error("pre-reserve "+r.status);
-        reservations.push(r.json().reservation_id);
-      }
-    }
+  const run = "bench-" + Date.now();
+  const tokens: string[] = [];
+  const reservations: string[] = [];
+  batches(stores * products, i => [
+    "POST", base + "/api/eval/setup",
+    JSON.stringify({ ...sku(run, i), stock, users: i ? 0 : Math.min(n, 1000), flash: festival }),
+    params("seed"),
+  ], (response, i) => {
+    if (response.status !== 200) throw Error("seed " + response.status);
+    if (!i) for (const user of response.json().users) tokens.push(user.token);
+  });
+
+  if (mode === "checkout") {
+    batches(n, i => [
+      "POST", base + "/api/cart/reserve", JSON.stringify({ ...sku(run, i), qty: 1 }),
+      params("pre-reserve", tokens[i % tokens.length]),
+    ], response => {
+      if (response.status !== 201) throw Error("pre-reserve " + response.status);
+      reservations.push(response.json().reservation_id);
+    });
   }
-  return {sku,stock,tokens,reservations};
+  console.log(JSON.stringify({ run, stores, products, stock, mode, n, vus, rate }));
+  return { run, tokens, reservations };
 }
 
 export default function(data) {
   const i = exec.scenario.iterationInTest;
-  const token = data.tokens[i%data.tokens.length];
+  if (i >= n) return;
+  attempted.add(1);
+  const item = sku(data.run, i);
+  const token = data.tokens[i % data.tokens.length];
   let reservation = data.reservations[i];
   let response;
-  if(!reservation) {
-    response = http.post(base+"/api/cart/reserve",JSON.stringify({...data.sku,qty:1}),params(token));
-    if(response.status===201) reservation=response.json().reservation_id;
+  if (festival) {
+    const listing = http.get(base + "/api/stores/" + item.store_id + "/products", params("catalog"));
+    reads.add(listing.timings.duration);
+    if (listing.status !== 200) errors.add(true);
   }
-  if(reservation && mode!=="hammer") {
-    response=http.post(checkout+"/api/checkout",JSON.stringify({reservation_id:reservation}),params(token,reservation));
+  if (!reservation) {
+    response = http.post(base + "/api/cart/reserve", JSON.stringify({ ...item, qty: 1 }),
+                         params("reserve", token));
+    if (response.status === 201) reservation = response.json().reservation_id;
   }
-  elapsed.add(Date.now()-exec.scenario.startTime);
+  if (reservation && mode !== "hammer") {
+    response = http.post(checkout + "/api/checkout", JSON.stringify({ reservation_id: reservation }),
+                         params("checkout", token, reservation));
+  }
+  elapsed.add(Date.now() - exec.scenario.startTime);
   latency.add(response.timings.duration);
-  const ok = response.status===201;
-  const overloaded = response.status===429 && Boolean(response.headers["Retry-After"]);
-  const exhausted = response.status===409 && response.json().code==="SOLD_OUT";
+  const ok = response.status === 201 && (mode === "hammer"
+    ? Boolean(reservation)
+    : Boolean(response.json().id && response.json().status));
+  const overloaded = response.status === 429 && Boolean(response.headers["Retry-After"]);
+  const exhausted = response.status === 409 && response.json().code === "SOLD_OUT";
   accepted.add(Number(ok));
   shed.add(Number(overloaded));
   sold.add(Number(exhausted));
@@ -76,16 +139,44 @@ export default function(data) {
 }
 
 export function teardown(data) {
-  const url=base+"/api/eval/stats?store_id="+data.sku.store_id+"&product_id=sale";
-  let counts;
-  for(let i=0;i<60;i++){
-    const r=http.get(url);
-    if(r.status!==200) throw Error("stats "+r.status);
-    counts=r.json();
-    if(mode==="hammer" || !counts.held) break;
-    sleep(0.5);
+  let pending = Array.from({ length: stores * products }, (_, i) => i);
+  const deadline = Date.now() + 60000;
+  while (pending.length) {
+    const retry: number[] = [];
+    batches(pending.length, i => {
+      const item = sku(data.run, pending[i]);
+      const url = base + "/api/eval/stats?store_id=" + item.store_id + "&product_id=" + item.product_id;
+      return ["GET", url, null, params("stats")];
+    }, (response, i) => {
+      if (response.status !== 200) throw Error("stats " + response.status);
+      const s = response.json();
+      if (mode !== "hammer" && s.held && Date.now() < deadline) {
+        retry.push(pending[i]);
+        return;
+      }
+      oversell.add(s.oversell_count);
+      mismatch.add(Number(s.total !== stock || s.held + s.available + s.confirmed !== stock ||
+          s.reservation_held !== s.held || s.reservation_confirmed !== s.confirmed));
+      reserved.add(s.held);
+      confirmed.add(s.confirmed);
+    });
+    pending = retry;
+    if (pending.length) sleep(0.5);
   }
-  console.log(JSON.stringify(counts));
-  oversell.add(counts.oversell_count);
-  if(counts.held+counts.available+counts.confirmed!==data.stock) throw Error("stock mismatch");
+}
+
+export function handleSummary(data) {
+  const metric = name => data.metrics[name]?.values || {};
+  const count = name => metric(name).count || 0;
+  const seconds = metric("sale_elapsed_ms").max / 1000;
+  const result = {
+    mode, stores, products, stock, vus, rate, attempted: count("attempted"),
+    dropped: count("dropped_iterations"), accepted: count("accepted"),
+    attempted_rps: count("attempted") / seconds, accepted_rps: count("accepted") / seconds,
+    operation_p95_ms: metric("operation_ms")["p(95)"], catalog_p95_ms: metric("listing_ms")["p(95)"],
+    sold_out: count("sold_out"), shed: count("shed"), unexpected_error_rate: metric("unexpected_errors").rate,
+    held: count("held"), confirmed: count("confirmed"),
+    oversell: metric("oversell").count, mismatches: metric("mismatches").count,
+  };
+  return { stdout: JSON.stringify(result, null, 2) + "\n" };
 }

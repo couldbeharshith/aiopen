@@ -234,6 +234,14 @@
             "title": "Product Id",
             "type": "string"
           },
+          "reservation_confirmed": {
+            "title": "Reservation Confirmed",
+            "type": "integer"
+          },
+          "reservation_held": {
+            "title": "Reservation Held",
+            "type": "integer"
+          },
           "store_id": {
             "title": "Store Id",
             "type": "string"
@@ -251,7 +259,9 @@
           "held",
           "confirmed",
           "oversell_count",
-          "active_reservations"
+          "active_reservations",
+          "reservation_held",
+          "reservation_confirmed"
         ],
         "title": "EvalStatsResponse",
         "type": "object"

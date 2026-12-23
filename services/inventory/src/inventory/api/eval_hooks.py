@@ -58,6 +58,8 @@ class EvalStatsResponse(BaseModel):
     confirmed: int
     oversell_count: int
     active_reservations: int
+    reservation_held: int
+    reservation_confirmed: int
 
 
 router = create_router(tags=["eval"])
@@ -140,4 +142,6 @@ async def eval_stats(
         confirmed=stats.stock.confirmed,
         oversell_count=stats.oversell_count,
         active_reservations=stats.active_reservations,
+        reservation_held=stats.active_qty,
+        reservation_confirmed=stats.confirmed_qty,
     )
