@@ -251,6 +251,29 @@ services:
       timeout: 3s
       retries: 10
       start_period: 15s
+  payment-mock:
+    <<: *python-service
+    image: blinkut/payment-mock:local
+    build:
+      context: .
+      dockerfile: docker/python.Dockerfile
+      args: {SERVICE: payment-mock}
+    environment:
+      <<: *python-env
+      DATABASE_URL: postgresql://payments:${PAYMENTS_DB_PASSWORD}@postgres:5432/payments
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?set WEBHOOK_SECRET}
+      CHECKOUT_WEBHOOK_URL: ${CHECKOUT_WEBHOOK_URL}
+      DECLINE_RATE: ${DECLINE_RATE:-0}
+      WEBHOOK_MIN_DELAY_S: ${WEBHOOK_MIN_DELAY_S:-0.5}
+      WEBHOOK_MAX_DELAY_S: ${WEBHOOK_MAX_DELAY_S:-5}
+      WEBHOOK_MAX_ATTEMPTS: ${WEBHOOK_MAX_ATTEMPTS:-8}
+      WEBHOOK_DELIVERY_TIMEOUT_S: ${WEBHOOK_DELIVERY_TIMEOUT_S:-3}
+    secrets: [jwks.json]
+    healthcheck: &api-health
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 volumes:
   postgres-data:
   redis-data:

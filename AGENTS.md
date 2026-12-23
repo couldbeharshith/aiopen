@@ -16,7 +16,7 @@ The hiring challenge rewards zero oversell, sustained checkout throughput and a 
 - Never access temp/. Use gitignored agent_temp/ for scratch, then clean up. Keep .kiro/ local. The old plan there is superseded. Preserve unrelated user edits.
 - Secrets stay in ignored .env and secrets/. Keep .env.example synchronized. Only the mandated public webhook test secret whsec_aiopen_r2_test belongs in Git. Never print expanded Compose configuration or credentials.
 - Start with docker compose up -d --build --wait after configuring .env and generating keys. Build tooling with docker compose build checks. Run docker compose run --rm --no-deps checks pytest scripts/test_flow.py against the local stack with EVAL_ENABLED=true. It creates isolated test SKUs.
-- Inventory API and worker are built. The worker and API share a Docker build. The sold-out shortcut only handles unkeyed requests. Checkout and payment are next.
+- Inventory API and worker are built. The worker and API share a Docker build. The sold-out shortcut only handles unkeyed requests. Payment Mock persists each intent and callback deadline. Cancellation refunds a capture or leaves a tombstone. Checkout is next.
 
 ## Contracts and invariants
 

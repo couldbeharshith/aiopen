@@ -1,7 +1,148 @@
-from common.app import create_app
-from common.server import serve
+import asyncio
+import random
+import time
+from contextlib import asynccontextmanager
+from uuid import UUID
 
-app = create_app("payment-mock", title="Payment_Mock")
+import httpx
+from fastapi import Depends, FastAPI, Request
+from pydantic import BaseModel, Field
+
+from common.app import create_app, create_router, readiness
+from common.auth import AuthSettings, install_auth, load_service_token_verifier, require_service
+from common.context import current_correlation_id, new_correlation_id
+from common.db import Database, DatabaseSettings
+from common.logging import get_logger
+from common.problems import ProblemError
+from common.server import serve
+from common.webhooks import PaymentEvent, WebhookSettings, sign
+
+log = get_logger()
+router = create_router(dependencies=[Depends(require_service("checkout"))])
+
+
+class Settings(DatabaseSettings, AuthSettings, WebhookSettings):
+    checkout_webhook_url: str
+    decline_rate: float = Field(default=0, ge=0, le=1)
+    webhook_min_delay_s: float = Field(default=0.5, ge=0)
+    webhook_max_delay_s: float = Field(default=5, ge=0)
+    webhook_max_attempts: int = Field(default=8, gt=0)
+    webhook_delivery_timeout_s: float = Field(default=3, gt=0)
+
+
+class Payment(BaseModel):
+    amount_paise: int = Field(ge=0)
+
+
+@router.post("/internal/intents/{order_id}")
+async def create_intent(order_id: UUID, body: Payment, request: Request):
+    settings: Settings = request.app.state.settings_payment
+    db: Database = request.app.state.db
+    delay = random.uniform(settings.webhook_min_delay_s, settings.webhook_max_delay_s)
+    outcome = "DECLINED" if random.random() < settings.decline_rate else "CAPTURED"
+    async with db.transaction() as conn:
+        await conn.execute(
+            """INSERT INTO intents(order_id, amount_paise, status, correlation_id, deliver_at)
+               VALUES ($1,$2,$3,$4,now()+$5*interval '1 second') ON CONFLICT DO NOTHING""",
+            order_id,
+            body.amount_paise,
+            outcome,
+            current_correlation_id() or new_correlation_id(),
+            delay,
+        )
+        row = await conn.fetchrow("SELECT * FROM intents WHERE order_id=$1", order_id)
+        if not row or row["amount_paise"] != body.amount_paise:
+            raise ProblemError(409, "AMOUNT_MISMATCH", "Payment amount changed.")
+        return {"status": row["status"]}
+
+
+@router.post("/internal/intents/{order_id}/cancel")
+async def cancel(order_id: UUID, body: Payment, request: Request):
+    db: Database = request.app.state.db
+    # A cancellation may beat a delayed create. Keep a tombstone to prevent a later charge.
+    async with db.transaction() as conn:
+        status = await conn.fetchval(
+            """INSERT INTO intents(order_id,amount_paise,status,correlation_id)
+               VALUES ($1,$2,'CANCELLED',$3)
+               ON CONFLICT(order_id) DO UPDATE SET deliver_at=NULL,
+                 status=CASE WHEN intents.status='CAPTURED' THEN 'REFUNDED' ELSE intents.status END
+               WHERE intents.amount_paise=excluded.amount_paise RETURNING status""",
+            order_id,
+            body.amount_paise,
+            current_correlation_id() or new_correlation_id(),
+        )
+        if not status:
+            raise ProblemError(409, "AMOUNT_MISMATCH", "Payment amount changed.")
+        return {"status": status}
+
+
+async def deliver(client, db, settings, row):
+    event = PaymentEvent(
+        event_id=row["event_id"],
+        order_id=row["order_id"],
+        amount_paise=row["amount_paise"],
+        type="payment.succeeded" if row["status"] == "CAPTURED" else "payment.failed",
+    )
+    body = event.model_dump_json().encode()
+    headers = {
+        "Content-Type": "application/json",
+        "X-Correlation-ID": row["correlation_id"],
+        "X-Signature": sign(settings.webhook_secret, body, int(time.time())),
+    }
+    try:
+        response = await client.post(settings.checkout_webhook_url, content=body, headers=headers)
+        response.raise_for_status()
+    except httpx.HTTPError:
+        log.warning(
+            "payment.callback_failed", order_id=str(event.order_id), attempt=row["attempts"]
+        )
+        if row["attempts"] < settings.webhook_max_attempts:
+            return
+    async with db.acquire() as conn:
+        await conn.execute("UPDATE intents SET deliver_at=NULL WHERE order_id=$1", event.order_id)
+
+
+async def dispatch(db, settings):
+    async with httpx.AsyncClient(timeout=settings.webhook_delivery_timeout_s) as client:
+        while True:
+            try:
+                async with db.transaction() as conn:
+                    rows = await conn.fetch(
+                        """UPDATE intents SET attempts=attempts+1,
+                           deliver_at=now()+greatest($1::float8,least(60,2^attempts))
+                             *interval '1 second'
+                           WHERE order_id IN (SELECT order_id FROM intents WHERE deliver_at<=now()
+                             ORDER BY deliver_at LIMIT 64 FOR UPDATE SKIP LOCKED)
+                           RETURNING *""",
+                        settings.webhook_delivery_timeout_s + 1,
+                    )
+                if rows:
+                    await asyncio.gather(*(deliver(client, db, settings, row) for row in rows))
+                else:
+                    await asyncio.sleep(0.05)
+            except Exception:
+                log.exception("payment.dispatch_error")
+                await asyncio.sleep(1)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = Settings()  # pyright: ignore[reportCallIssue]
+    install_auth(app, service_verifier=load_service_token_verifier(settings, "payment-mock"))
+    db = await Database.open(settings, application_name="payment-mock")
+    app.state.db = db
+    app.state.settings_payment = settings
+    readiness(app).add("postgres", db.ping)
+    task = asyncio.create_task(dispatch(db, settings))
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await db.close()
+
+
+app = create_app("payment-mock", [router], lifespan, title="Payment Mock")
 
 
 def run() -> None:

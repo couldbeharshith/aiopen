@@ -150,9 +150,13 @@ Each service is a uv package under `services/<name>/` (`src/` layout, `api` subp
 - **Command consumer** (`inventory.worker.commands.InventoryCommandHandler`, task 4.7): subscribes to `inventory.confirm_reservation` and `inventory.release_reservation` (group `inventory-commands`). One transaction: `Inbox.claim` (a duplicate returns at once), then the SQL transition, whose outbox event commits with it. The command's event id becomes the event's causation id; correlation id and `traceparent` carry over. Errors propagate to `ConsumerRunner` (retry, then DLQ). `inventory-worker` runs it.
 - **API runtime**: lifespan builds `InventoryRuntime` (settings, `Database`, batcher, identity key) on `app.state`, installs Access_Token and Service_Token verifiers and the `postgres` readiness check. Importing the app needs no keys or database.
 
+### Payment mock (built)
+
+One row per order in payments.intents fixes the amount, outcome and webhook ID at creation. A due-time index and a renewable retry deadline allow delayed signed delivery after restart. The authenticated cancel endpoint refunds captured intents or records cancellation before a late create can charge. A decline is configurable via DECLINE_RATE.
+
 ### Planned services
 
-Checkout: idempotency keys with request hash, `order_id = uuid5(ORDER_NAMESPACE, reservation_id)`, HMAC webhook verification (300 s window), pure `decide` saga core shared by webhook, consumer and action runner, attach (800 ms timeout, circuit breaker) and intent calls (300 ms). Catalog: L1 → Redis → database listing with single flight and weak ETag, projector with version guards, SSE, replay into shadow tables. Payment_Mock: outcome fixed at intent creation, delayed signed webhooks, `DROP_RATE` / `DUPLICATE_RATE` / `ERROR_RATE`. Notifier: notifications and an EWMA-based Restock_Advisor. Ops_Copilot: deterministic incident analyzer, then an OpenAI-compatible LLM, with DLQ admin API and MCP.
+Checkout: idempotency keys with request hash, `order_id = uuid5(ORDER_NAMESPACE, reservation_id)`, HMAC webhook verification (300 s window), pure `decide` saga core shared by webhook, consumer and action runner, attach (800 ms timeout, circuit breaker) and intent calls (300 ms). Catalog: L1 → Redis → database listing with single flight and weak ETag, projector with version guards, SSE, replay into shadow tables. Notifier: notifications and an EWMA-based Restock_Advisor. Ops_Copilot: deterministic incident analyzer, then an OpenAI-compatible LLM, with DLQ admin API and MCP.
 
 ## Cross-cutting concerns
 
@@ -216,7 +220,7 @@ Built: `server`, `app`, `metrics`, `health`, `settings`, `logging`, `context`, `
 
 ## Repository layout
 
-Built: `libs/common`, `services/<name>` (inventory has API, SQL and command handler; the others are health-only skeletons; worker entrypoints exit "not implemented"), `scripts/gen_keys.py`, `docker/python.Dockerfile`, `docker-compose.yml`, `deploy/postgres/`, `deploy/redpanda/topics-init.sh`, `.github/workflows/ci.yml`, `.gitleaks.toml`, `.env.example`, `conftest.py` (Hypothesis profiles `dev` 100, `ci` 300), `AGENTS.md`, this file. Planned: production and chaos Compose overrides, `deploy/` (caddy, grafana, host, helm), `loadtest/`, `chaos/`, `docs/`, `web/`, `scripts/export_contracts.py` and `smoke.py`, `README.md`.
+Built: `libs/common`, `services/<name>` (inventory has API, SQL and command handler; payment-mock has durable intents and callbacks, remaining APIs are health-only skeletons; worker entrypoints exit "not implemented"), `scripts/gen_keys.py`, `docker/python.Dockerfile`, `docker-compose.yml`, `deploy/postgres/`, `deploy/redpanda/topics-init.sh`, `.github/workflows/ci.yml`, `.gitleaks.toml`, `.env.example`, `conftest.py` (Hypothesis profiles `dev` 100, `ci` 300), `AGENTS.md`, this file. Planned: production and chaos Compose overrides, `deploy/` (caddy, grafana, host, helm), `loadtest/`, `chaos/`, `docs/`, `web/`, `scripts/export_contracts.py` and `smoke.py`, `README.md`.
 
 ## Key decisions
 
@@ -260,7 +264,8 @@ Known limits at 10x: hot-row commit latency on one SKU (next: stock buckets), si
 | 4.8 | built | `inventory.worker.sweeper.ExpirySweeper`: `expire_due(500)` every 500 ms, drains at once on a full batch, survives DB errors; run by `inventory-worker`; no tests |
 | 4.9 | built | `inventory.worker.main:run`: relay, sweeper and command consumer as asyncio tasks, SIGTERM drains, any task ending exits 1 (Compose restarts); metrics on 9000; Compose services `inventory-api` x3, `inventory-worker` x2 |
 | P1.1 | built | Last-unit replay and single-SKU contention tests |
-| Day 2 | planned | Payment_Mock, Checkout, Catalog, Notifier, local gateway |
+| P1.2 | built | Payment mock and raw-body signature validation |
+| Day 2 | planned | Checkout, Catalog, Notifier, local gateway |
 | Day 3 | planned | Spike protection, observability, contract docs, k6, production Compose, TLS gateway, first deployment |
 | Day 4 | planned | Ops_Copilot, DLQ tooling, seeding, Fulfilment_Router, Restock_Advisor, chaos, Helm, Web_UI, full deployment, README |
 | Day 5 | planned | Grader dry run, final polish |
@@ -298,3 +303,4 @@ The Compose checks profile exercises real services on the private network. Keyed
 - **4.8** (2026-12-23): Expiry sweeper loop over `inventory.expire_due`.
 - **4.9** (2026-12-23): Inventory worker process and Compose services with replicas.
 - **P1.1** (2026-12-23): Shared inventory build, Docker checks and keyed replay after sellout.
+- **P1.2** (2026-12-23): Durable payment intents, delayed HMAC callbacks and idempotent cancellation.
