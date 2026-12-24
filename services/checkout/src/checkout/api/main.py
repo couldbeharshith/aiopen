@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
-import httpx
+import aiohttp
 from fastapi import Depends, FastAPI, Header, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
@@ -53,9 +53,9 @@ async def lifespan(app: FastAPI):
     app.state.db = db
     readiness(app).add("postgres", db.ping)
     try:
-        async with httpx.AsyncClient(
+        async with aiohttp.ClientSession(
             base_url=settings.inventory_internal_url,
-            timeout=settings.inventory_attach_timeout_ms / 1000,
+            timeout=aiohttp.ClientTimeout(total=settings.inventory_attach_timeout_ms / 1000),
         ) as client:
             app.state.inventory = client
             yield
@@ -71,20 +71,24 @@ async def attach(state, reservation_id, order_id, user_id, correlation):
     headers = state.signer.authorization_header("inventory")
     headers["X-Correlation-ID"] = correlation
     try:
-        response = await state.inventory.post(
+        async with state.inventory.post(
             f"/internal/reservations/{reservation_id}/attach",
             json={"order_id": str(order_id), "user_id": str(user_id)},
             headers=headers,
-        )
-        if response.status_code == 404:
-            raise ProblemError(404, "NOT_FOUND", "Unknown reservation.")
-        if response.status_code == 409:
-            raise ProblemError(409, "RESERVATION_NOT_ACTIVE", "Reservation no longer active.")
-        if response.status_code == 429:
-            raise ProblemError(429, "OVERLOADED", "Retry checkout.", headers={"Retry-After": "1"})
-        response.raise_for_status()
-        return response.json()
-    except httpx.HTTPError:
+            allow_redirects=False,
+        ) as response:
+            if response.status == 404:
+                raise ProblemError(404, "NOT_FOUND", "Unknown reservation.")
+            if response.status == 409:
+                raise ProblemError(409, "RESERVATION_NOT_ACTIVE", "Reservation no longer active.")
+            if response.status == 429:
+                raise ProblemError(
+                    429, "OVERLOADED", "Retry checkout.", headers={"Retry-After": "1"}
+                )
+            if response.status != 200:
+                raise aiohttp.ClientError()
+            return await response.json()
+    except (aiohttp.ClientError, TimeoutError):
         raise ProblemError(
             503, "INVENTORY_UNAVAILABLE", "Retry checkout.", headers={"Retry-After": "1"}
         ) from None

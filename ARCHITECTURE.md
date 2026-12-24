@@ -245,3 +245,16 @@ Inventory attaches the reservation before the order insert. If checkout sheds th
 A k6 acceptance means HTTP 201, not final payment. The teardown samples stores at different times and stops retrying unsettled holds after a minute. The separate loadtest/reconcile.sh checks ledger quantities against the stock counters, then compares confirmed order and reservation IDs and exact captured amounts. It uses read-only SQL in the database container, with transient comparison files in shared memory. It checks that each confirmed order has a capture. A capture with no matching order cannot be attributed to a specific run from payment records alone.
 
 Final OCI reconciliation after expiry, Dec 24. Burst bench-1798121396237 had 47,017 matched purchases, 2,983 available units, zero held, zero oversold and zero mismatches. All 863 extended holds cleared automatically. Paced bench-1798121805446 had 50,000 matched purchases, zero available, zero held, zero oversold and zero mismatches. Across the entire deployment there were 98,027 confirmed orders, 98,027 captures and no pending callbacks at inspection.
+
+## Python HTTP transport experiment · Dec 24
+
+On the OCI VM, k6 called the gateway over TLS with the public hostname resolved to the Caddy container. Each run prepared authenticated reservations before timing checkout and checked settlement afterward. The generator shared CPU with the system. These short runs measure acceptance, not sustained payment completion.
+
+| Orders / VUs | Original RPS / p95 | aiohttp + grouped callback acknowledgements |
+| --- | --- | --- |
+| 5,000 / 32 | 273.5 / 282 ms | 514.5 / 106 ms |
+| 6,000 / 64 | 291.0 / 691 ms | 573.1 / 185 ms |
+
+All orders confirmed with no oversell or shedding. Over the 6,000-order run including preparation and settlement, sampled container CPU seconds fell from 232 to 163. Mock provider CPU fell from 29 to 8, and checkout workers from 39 to 15. PostgreSQL consumed 48 seconds in the revised run. This is a whole-system comparison with normal background work, not attribution to one change. Callback batches now contain 16 deliveries so a single slow response holds up fewer acknowledgements. A crash before acknowledgement can redeliver a signed event with the same ID.
+
+A separate Docker Desktop client microbenchmark sent 8,000 signed 180-byte posts per round at concurrency 16 to a Go HTTP 204 receiver. One CPU per client, three rounds, median requests/s were HTTPX 779, aiohttp 2,863 and Go net/http 18,090. It excluded JSON parsing, databases and business logic. No Go service is deployed. The provider accounted for about 5% of revised container CPU, so replacing that client alone cannot close the throughput gap.

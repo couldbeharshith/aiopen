@@ -4,7 +4,7 @@ import time
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-import httpx
+import aiohttp
 from fastapi import Depends, FastAPI, Request
 from pydantic import BaseModel, Field
 
@@ -78,7 +78,7 @@ async def cancel(order_id: UUID, body: Payment, request: Request):
         return {"status": status}
 
 
-async def deliver(client, db, settings, row):
+async def deliver(client, settings, row):
     event = PaymentEvent(
         event_id=row["event_id"],
         order_id=row["order_id"],
@@ -92,9 +92,12 @@ async def deliver(client, db, settings, row):
         "X-Signature": sign(settings.webhook_secret, body, int(time.time())),
     }
     try:
-        response = await client.post(settings.checkout_webhook_url, content=body, headers=headers)
-        response.raise_for_status()
-    except httpx.HTTPError:
+        async with client.post(
+            settings.checkout_webhook_url, data=body, headers=headers, allow_redirects=False
+        ) as response:
+            if not 200 <= response.status < 300:
+                raise aiohttp.ClientError()
+    except (aiohttp.ClientError, TimeoutError):
         log.warning(
             "payment.callback_failed",
             order_id=str(event.order_id),
@@ -103,12 +106,13 @@ async def deliver(client, db, settings, row):
         )
         if row["attempts"] < settings.webhook_max_attempts:
             return
-    async with db.acquire() as conn:
-        await conn.execute("UPDATE intents SET deliver_at=NULL WHERE order_id=$1", event.order_id)
+    return event.order_id
 
 
 async def dispatch(db, settings):
-    async with httpx.AsyncClient(timeout=settings.webhook_delivery_timeout_s) as client:
+    async with aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(total=settings.webhook_delivery_timeout_s)
+    ) as client:
         while True:
             try:
                 async with db.transaction() as conn:
@@ -117,12 +121,21 @@ async def dispatch(db, settings):
                            deliver_at=now()+greatest($1::float8,least(60,2^attempts))
                              *interval '1 second'
                            WHERE order_id IN (SELECT order_id FROM intents WHERE deliver_at<=now()
-                             ORDER BY deliver_at LIMIT 64 FOR UPDATE SKIP LOCKED)
+                             ORDER BY deliver_at LIMIT 16 FOR UPDATE SKIP LOCKED)
                            RETURNING *""",
                         settings.webhook_delivery_timeout_s + 1,
                     )
                 if rows:
-                    await asyncio.gather(*(deliver(client, db, settings, row) for row in rows))
+                    results = await asyncio.gather(
+                        *(deliver(client, settings, row) for row in rows)
+                    )
+                    completed = [item for item in results if item is not None]
+                    if completed:
+                        async with db.acquire() as conn:
+                            await conn.execute(
+                                "UPDATE intents SET deliver_at=NULL WHERE order_id=ANY($1::uuid[])",
+                                completed,
+                            )
                 else:
                     await asyncio.sleep(0.05)
             except Exception:

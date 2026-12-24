@@ -1,7 +1,7 @@
 import asyncio
 import sys
 
-import httpx
+import aiohttp
 from pydantic import Field
 
 from checkout.saga import GROUP, inventory_subscription, transition
@@ -42,11 +42,16 @@ async def send_action(client, db, signer, order):
     headers = signer.authorization_header("payment-mock")
     headers["X-Correlation-ID"] = order["correlation_id"]
     try:
-        response = await client.post(
-            path, headers=headers, json={"amount_paise": order["amount_paise"]}
-        )
-        response.raise_for_status()
-    except httpx.HTTPError:
+        async with client.post(
+            path,
+            headers=headers,
+            json={"amount_paise": order["amount_paise"]},
+            allow_redirects=False,
+        ) as response:
+            if response.status != 200:
+                raise aiohttp.ClientError()
+            result = await response.json()
+    except (aiohttp.ClientError, TimeoutError):
         log.warning(
             "payment.retry",
             order_id=str(order["id"]),
@@ -54,7 +59,7 @@ async def send_action(client, db, signer, order):
             correlation_id=order["correlation_id"],
         )
         return
-    if order["action"] == "cancel" and response.json()["status"] == "REFUNDED":
+    if order["action"] == "cancel" and result["status"] == "REFUNDED":
         async with db.transaction() as conn:
             await transition(conn, order, "REFUNDED", "capture_reversed")
         return None
@@ -77,8 +82,9 @@ async def acknowledge(db: Database, completed):
 
 async def actions(db: Database, settings: Settings):
     signer = load_service_token_signer(settings, "checkout")
-    async with httpx.AsyncClient(
-        base_url=settings.payment_mock_url, timeout=settings.payment_intent_timeout_ms / 1000
+    async with aiohttp.ClientSession(
+        base_url=settings.payment_mock_url,
+        timeout=aiohttp.ClientTimeout(total=settings.payment_intent_timeout_ms / 1000),
     ) as client:
         while True:
             rows = await claim_actions(db)

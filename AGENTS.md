@@ -60,3 +60,5 @@ Dec 24 verification. Docker passed 12 non-integration tests, 9 Compose flows, Ru
 Dec 24 live handoff. OCI E5.Flex, 4 OCPUs, 16 GB, Ubuntu 24.04 in Mumbai. SSH as ubuntu using the private key in the user's OCI key directory. ~/blinkut is a release archive, not a Git checkout. The ignored secrets/oci.env is a sensitive local backup of the deployment environment. Keep that file out of containers. Run the public tests in todo.md independently of load. OCI credits expire Jan 20. Plan Azure migration Jan 18–19, preserve DuckDNS and Vercel addresses, keep the service available through Jan 31.
 
 Public regression tests passed in separate runs, including expiry. OCI k6 results and commands are in README and todo.md. The 128-user run shed 2,983 requests. The 125/s festival confirmed all 50,000 with no oversell. Avoid rerunning high concurrency while judges use the site.
+
+Performance pass on Dec 24. Checkout and payment use aiohttp with explicit response lifetimes and bounded timeouts. OCI tags preperf preserve the baseline. Go was benchmarked in isolation only. See ARCHITECTURE.md for methods and limitations.
