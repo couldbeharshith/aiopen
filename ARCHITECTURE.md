@@ -1,6 +1,6 @@
 # Blinkut Flash Sale
 
-**Phase 3 · local Docker Compose.** Inventory, checkout, catalog, notifications and mock payments run against PostgreSQL 18 and a single Redpanda broker. Deployment and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
+**Phase 3 · Mumbai OCI and Vercel.** Inventory, checkout, catalog, notifications and mock payments run against PostgreSQL 18 and a single Redpanda broker. See [deployment evidence](README.md) for load measurements. The 3,000 checkout requests/s target remains unproven.
 
 ## Ten-minute review
 
@@ -98,7 +98,7 @@ On Dec 23, Docker Desktop hosted k6 and the Phase 1 stack. Each checkout run pre
 
 With the dashboard and admission controls enabled, three 32-VU bursts accepted and confirmed 400/400 each. Checkout initiation rates were 229, 173 and 257/s with p95 of 326, 455 and 297 ms. At a fixed 100/s for five seconds, 500/500 confirmed, p95 was 16.1 ms and no iterations dropped. No run here establishes sustained capacity or validates the 3,000/s target. The local load generator shares Docker Desktop with the whole stack.
 
-A separate 500-request hammer against 50 units returned 50 grants and 450 sold-out responses. A reduced festival run (5 stores, 4 products, 100 units) confirmed 100. Both had zero unexpected errors, oversell and counter mismatches. The full 500-store run is pending deployment. See [todo.md](todo.md) for commands. k6 reports iterations during the active window, excluding seeding and reconciliation. Checkout mode uses pre-reserved holds. Festival latency covers the final purchase request and reports listing latency separately.
+A separate 500-request hammer against 50 units returned 50 grants and 450 sold-out responses. A reduced festival run (5 stores, 4 products, 100 units) confirmed 100. Both had zero unexpected errors, oversell and counter mismatches. The OCI workload uses different SKUs from the storefront. See [todo.md](todo.md) for commands. k6 reports iterations during the active window, excluding seeding and reconciliation. Checkout mode uses pre-reserved holds. Festival latency covers the final purchase request and reports listing latency separately.
 
 **Observed failure and fix.** One early checkout returned 500 after its transaction committed. asyncpg reused the acquisition timeout while resetting the connection. The pool now gives cleanup five seconds separately and discards timed-out connections without changing the transaction outcome. A later cold run shed two requests before attach. The API pools now open 8 inventory and 12 checkout connections per replica. Longer HTTP keepalive underperformed in three local comparisons and was reverted. Caddy discovers individual API replicas via DNS for round-robin routing.
 
@@ -158,8 +158,8 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 | P1.1 | Built. Seed, reserve, TTL, transitions, replay after sellout, Docker contention tests. |
 | P1.2 | Built. Durable mock payments, HMAC verification, cancellation and refunds. |
 | P1.3 | Built. Authenticated checkout, order lookup, saga, shared worker lifecycle and local flow tests. |
-| Phase 2 | Built locally. Catalog, replay, notifications, admission, gateway, contracts, dashboard and k6. VM deployment and remote measurements pending. |
-| Phase 3 | Verified in Docker. AI operations, DLQ, chaos, nearby checkout and restock suggestions. Helm rendered. Vercel staged pending Azure. |
+| Phase 2 | Built locally. Catalog, replay, notifications, admission, gateway, contracts, dashboard and k6. Public gateway measured from a separate Docker host. |
+| Phase 3 | Verified in Docker. AI operations, DLQ, chaos, nearby checkout and restock suggestions. Helm rendered. Vercel live against OCI. |
 
 
 ## Change log
@@ -228,4 +228,10 @@ Docker Compose is the VM target. deploy/helm renders nine deployments and six in
 
 ## Web checkout
 
-The Next.js app in web/app talks directly to Caddy. Catalog reads refresh every three seconds while visible. A guest token lives in memory. A purchase keeps its idempotency key across retries in the open dialog, including a lost checkout response. Reloading the tab discards guest identity. Operator credentials are entered separately and never bundled. Docker Chromium verified BLR-001 direct checkout, fallback to BLR-002, search, categories, operations and switching to BLR-500. Both payments reached CONFIRMED. The hosted API has not been tested.
+The Next.js app in web/app talks directly to Caddy. Catalog reads refresh every three seconds while visible. A guest token lives in memory. A purchase keeps its idempotency key across retries in the open dialog, including a lost checkout response. Reloading the tab discards guest identity. Operator credentials are entered separately and never bundled. Docker Chromium verified BLR-001 direct checkout, fallback to BLR-002, search, categories, operations and switching to BLR-500. Both payments reached CONFIRMED. A fresh Chromium session on Vercel also completed nearby fulfillment against OCI over HTTPS.
+
+## Deployment · Dec 24
+
+The Vercel browser calls harshith-aiopen.duckdns.org over HTTPS. Only Caddy publishes application ports on OCI. Docker forwards TCP 80/443 and UDP 443. Database and broker host bindings are removed by the production overlay. Let’s Encrypt issued the certificate. Operators use separate Grafana and copilot credentials. The evaluation hook and published mock webhook fixture make this a disposable competition environment. Never use real payments or private customer data here.
+
+Ubuntu Compose 2.40.3 raced two exporters writing the same local image tag on the first build. Build one image per Python package, then use up --no-build. The API and its worker use the same image with different commands. External verification uses TEST_GATEWAY and TEST_ORIGIN in scripts/test_flow.py. Four tests require private endpoints or preconnected sockets and run separately inside Compose.

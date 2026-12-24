@@ -12,8 +12,10 @@ from pydantic import SecretStr
 
 from common.webhooks import sign
 
-INVENTORY = "http://inventory-api:8000/api"
-CHECKOUT = "http://checkout-api:8000/api"
+PUBLIC = os.getenv("TEST_GATEWAY", "").rstrip("/")
+INVENTORY = (PUBLIC or "http://inventory-api:8000") + "/api"
+CHECKOUT = (PUBLIC or "http://checkout-api:8000") + "/api"
+local_only = pytest.mark.skipif(bool(PUBLIC), reason="Requires the private Compose network")
 
 
 @pytest.fixture
@@ -54,6 +56,7 @@ async def test_last_unit_retry(client):
     assert (await reserve(client, sku, headers, 2)).status_code == 422
 
 
+@local_only
 async def test_single_sku_contention(client):
     sku, users = await seed(client, stock=17, users=80)
     results = await burst(sku, users)
@@ -146,8 +149,8 @@ async def test_hold_expires(client):
     assert (await reserve(client, sku, user)).status_code == 201
 
 
-CATALOG = "http://catalog-api:8000/api"
-NOTIFICATIONS = "http://notifier:8000/api/notifications"
+CATALOG = (PUBLIC or "http://catalog-api:8000") + "/api"
+NOTIFICATIONS = (PUBLIC or "http://notifier:8000") + "/api/notifications"
 
 
 async def test_projection_and_notifications(client):
@@ -220,6 +223,7 @@ async def burst(sku, users):
     )
 
 
+@local_only
 async def test_flash_waiting_room(client):
     sku = {"store_id": "queue", "product_id": uuid4().hex}
     seeded = await client.post(
@@ -245,6 +249,7 @@ async def test_flash_waiting_room(client):
     assert counts["oversell_count"] == 0
 
 
+@local_only
 async def test_user_limit(client):
     sku, (user,) = await seed(client, stock=90)
     results = await burst(sku, [user] * 80)
@@ -256,9 +261,13 @@ async def test_user_limit(client):
 
 
 async def test_gateway(client):
-    gateway = "http://gateway"
+    gateway = PUBLIC or "http://gateway"
+    assert (await client.get(gateway + "/healthz")).status_code == 200
+    assert (await client.get(gateway + "/grafana/api/health")).status_code == 200
+    incident = await client.post(gateway + "/api/ops/ask", json={"question": "Checkout errors?"})
+    assert incident.status_code == 401
     assert (await client.post(gateway + "/internal/reservations/x/attach")).status_code == 404
-    headers = {"Origin": "http://localhost:3000"}
+    headers = {"Origin": os.getenv("TEST_ORIGIN", "http://localhost:3000")}
     cors = await client.options(gateway + "/api/checkout", headers=headers)
     assert cors.status_code == 204
     assert cors.headers["access-control-allow-origin"] == headers["Origin"]
@@ -271,11 +280,12 @@ async def test_gateway(client):
         ).headers
     )
     assert len((await client.get(gateway + "/docs/events.json")).json()["events"]) == 15
-    for service in ("catalog", "inventory", "checkout", "payment-mock", "notifier"):
+    for service in ("catalog", "inventory", "checkout", "payment-mock", "notifier", "ops-copilot"):
         contract = (await client.get(f"{gateway}/docs/{service}.json")).json()
         assert contract["openapi"].startswith("3.")
 
 
+@local_only
 async def test_monitoring(client):
     correlation = uuid4().hex
     response = await client.post(

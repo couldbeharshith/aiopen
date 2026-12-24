@@ -17,7 +17,7 @@ Check off verified work as it lands. Keep production evidence separate from loca
 - [x] Correlated logs, business metrics, RED dashboard and log search.
 - [x] Docker k6 smoke, single SKU, checkout and festival runs with independent reconciliation.
 - [x] Request VM details. User deferred Azure until after local completion.
-- [ ] Once supplied, check budget, deploy, verify public TLS and benchmark from a separate host.
+- [x] Deploy to the user-provisioned OCI VM, verify public TLS and benchmark from a separate host.
 
 ## Dec 24 · Phase 3 · Complete features after approval
 - [x] Gemini via OpenAI SDK with read-only metric and log tools. Demonstrate an incident.
@@ -25,7 +25,7 @@ Check off verified work as it lands. Keep production evidence separate from loca
 - [x] Seed 500 stores, 20 products, 50,000 units. Nearest store and velocity suggestions.
 - [x] Helm chart and render checks.
 - [x] Next.js demo tested in desktop and mobile Chromium. Vercel build staged without a production alias.
-- [ ] After Azure, promote the staged deployment and verify the public API and incognito walkthrough.
+- [x] Promote Vercel and verify mobile checkout in a fresh browser context.
 
 ## Dec 25 · Integration and feature freeze
 - [ ] Rehearse automated grader and interview. Profile CPU, database waits, broker lag and cache.
@@ -44,7 +44,7 @@ Check off verified work as it lands. Keep production evidence separate from loca
 
 ## Runbook for the next thread
 
-Use Docker Compose v2 from the repo root. The user will supply the Azure VM after local Phase 3. No VM has been provisioned or charged by this work. Confirm the spend ceiling against the remaining student credit through Jan 31. Point harshith-aiopen.duckdns.org at the VM and set PUBLIC_HOSTNAME and ALLOWED_ORIGINS in the VM's own ignored .env. Use fresh URL-safe passwords before initializing the volumes. Never copy local credentials or benchmark tokens into Git.
+Use Docker Compose v2 from the repo root. OCI Mumbai is live through the planned January 18–19 cutover. The user's OCI credits expire Jan 20. Use the Azure student budget of $100 for the remaining period through Jan 31 after confirming cost and access. Do not create another VM without authorization. Point harshith-aiopen.duckdns.org at the VM and set PUBLIC_HOSTNAME and ALLOWED_ORIGINS in the VM's own ignored .env. Use fresh URL-safe passwords before initializing the volumes. Never copy local credentials or benchmark tokens into Git.
 
 On a new Linux VM, from a clean checkout with .env ready, run the following. Keep secrets readable by container UID 10001. Docker Compose file-backed secrets preserve host permissions.
 
@@ -53,7 +53,8 @@ docker compose build checks
 mkdir -p secrets
 docker compose run --rm --no-deps -v "$PWD/secrets:/app/secrets" checks sh -ec 'umask 077; python scripts/gen_keys.py; chown 10001:10001 /app/secrets/*'
 docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait
+docker compose build inventory-api checkout-api catalog-api notifier payment-mock ops-copilot
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --wait
 docker compose exec -T postgres psql -U inventory -v ON_ERROR_STOP=1 < scripts/festival.sql
 ```
 
@@ -74,13 +75,24 @@ Remote load generation only needs loadtest/sale.ts and Docker. From that second 
 ```sh
 docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q -e BASE=https://harshith-aiopen.duckdns.org /tests/sale.ts
 docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q -e BASE=https://harshith-aiopen.duckdns.org -e MODE=checkout -e N=1000 -e RATE=100 -e VUS=64 /tests/sale.ts
-docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q -e BASE=https://harshith-aiopen.duckdns.org -e MODE=festival -e N=50000 -e VUS=256 /tests/sale.ts
+docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q -e BASE=https://harshith-aiopen.duckdns.org -e MODE=festival -e N=50000 -e VUS=128 /tests/sale.ts
 ```
 
 Festival setup and rerun instructions are in ARCHITECTURE.md.
 
-Verified synthetic DLQ restore, projection SIGKILL recovery, Helm render and real model response. VM requested.
+Verified synthetic DLQ restore, projection SIGKILL recovery, Helm render and real model response. VM deployed.
 
-## Vercel handoff
+## Live deployment
 
-Project blinkut-aiopen has a protected first build at https://blinkut-aiopen-61oz19c7v-harshitharun09-3202s-projects.vercel.app staged with --prod --skip-domain. It targets https://harshith-aiopen.duckdns.org. No Azure VM yet. After TLS is live, check the Vercel project's production domain, set ALLOWED_ORIGINS to that exact origin and recreate gateway. Promote the staged build via the authenticated CLI from web, or deploy a newer build with NEXT_PUBLIC_API_BASE_URL set explicitly. Verify unauthenticated incognito access on the production alias before sharing it. Keep API credentials off Vercel.
+https://blinkut-aiopen.vercel.app is a manual Vercel deployment from web with NEXT_PUBLIC_API_BASE_URL=https://harshith-aiopen.duckdns.org at build time. Git pushes do not deploy. Use Docker and the authenticated Vercel CLI for web changes.
+
+SSH as ubuntu to the DuckDNS hostname, cd ~/blinkut and use sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml for every lifecycle command. Avoid recreating volumes. Keep the ignored deployment credentials and signing files private. Verify the actual running images before redeploying.
+
+Run these checks without simultaneous stress traffic.
+
+```sh
+docker compose run --rm --no-deps -e TEST_GATEWAY=https://harshith-aiopen.duckdns.org -e TEST_ORIGIN=https://blinkut-aiopen.vercel.app checks pytest -q scripts/test_flow.py
+docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q -e BASE=https://harshith-aiopen.duckdns.org -e MODE=hammer -e N=500 -e VUS=80 /tests/sale.ts
+```
+
+For the January migration, provision Azure first and verify ingress. Pause purchases and drain pending callbacks, outboxes and consumers. Stop writers before taking a consistent backup of databases, broker state, Redis, Caddy data and keys. Transfer privately, restore the same Compose project on the new host and verify it before changing DuckDNS. Keep the old host read-only during propagation. Check TLS, checkout, metrics and the Vercel origin again. Roll back before reopening writes if verification fails. Avoid accepting purchases on both hosts.

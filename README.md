@@ -2,7 +2,7 @@
 
 A festival drop of 50,000 units across 500 Bengaluru stores. Shoppers can browse 20 products, reserve one, pay through a mock provider and watch the order settle.
 
-**Start with the [ten-minute architecture review](ARCHITECTURE.md#ten-minute-review)** for the inventory race, saga, diagram, data model and measurements. The local Docker stack works. Azure deployment and public load results are pending.
+**Start with the [ten-minute architecture review](ARCHITECTURE.md#ten-minute-review)** for the inventory race, saga, diagram, data model and measurements. [Live store](https://blinkut-aiopen.vercel.app) · [Inventory API](https://harshith-aiopen.duckdns.org/docs/inventory.json) · [Events](https://harshith-aiopen.duckdns.org/docs/events.json)
 
 ## Run locally
 
@@ -14,7 +14,8 @@ From the repository root in a POSIX shell, run
 docker compose build checks
 mkdir -p secrets
 docker compose run --rm --no-deps -v "$PWD/secrets:/app/secrets" checks sh -ec 'umask 077; python scripts/gen_keys.py; chown 10001:10001 /app/secrets/*'
-docker compose up -d --build --wait
+docker compose build inventory-api checkout-api catalog-api notifier payment-mock ops-copilot
+docker compose up -d --no-build --wait
 docker compose exec -T postgres psql -U inventory -v ON_ERROR_STOP=1 < scripts/festival.sql
 docker build -t blinkut/web:local web
 docker run --rm -p 127.0.0.1:3000:3000 blinkut/web:local

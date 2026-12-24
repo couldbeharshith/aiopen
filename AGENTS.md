@@ -4,18 +4,18 @@ The hiring challenge rewards zero oversell, sustained checkout throughput and a 
 
 ## New thread handoff
 
-Read this file and ARCHITECTURE.md first, then inspect Git history and status excluding temp/. The user explicitly authorized Python, Docker-only execution, focused tests, simplifying the existing plan and meaningful commits and pushes to origin/main. Phases 1–3 are complete locally. The user explicitly deferred Azure again on Dec 24. Wait for VM access before continuing deployment. Read todo.md for progress. Keep Python and measure before and after changes. Stop after Phase 3 and deployment verification. Do not automatically start another phase based on dates. The user wants a clean, high-performance project a hiring judge can navigate in ten minutes.
+Read this file and ARCHITECTURE.md first, then inspect Git history and status excluding temp/. The user explicitly authorized Python, Docker-only execution, focused tests, simplifying the existing plan and meaningful commits and pushes to origin/main. Phases 1–3 deployed Dec 24 on OCI Mumbai and Vercel. See todo.md for login and migration notes. Read todo.md for progress. Keep Python and measure before and after changes. Stop after Phase 3 and deployment verification. Do not automatically start another phase based on dates. The user wants a clean, high-performance project a hiring judge can navigate in ten minutes.
 
-- As of Dec 23, pushed e85569e (inventory) and e7d8ab8 (payments). Docker reproduced the last-unit 409 bug before the fix. Last-unit replay, 80 requests for 17 units, and the HMAC raw-byte and timestamp test passed locally. Local measurements are in ARCHITECTURE.md. No public performance claim yet.
+- As of Dec 23, pushed e85569e (inventory) and e7d8ab8 (payments). Docker reproduced the last-unit 409 bug before the fix. Last-unit replay, 80 requests for 17 units, and the HMAC raw-byte and timestamp test passed locally. Local measurements are in ARCHITECTURE.md. Public k6 results are in loadtest/results.
 - Local .env already exists with independent random credentials and one Gemini key. Keep it and secrets/ private. User permits editing .env. Never mount the whole .env in a service. Use LLM_API_KEY, LLM_BASE_URL and LLM_MODEL via the OpenAI Python client for incident analysis. Do not call the LLM for checkout.
 - Leave unrelated edits alone, especially migrations/.gitkeep. Inventory SQL and batcher live in services/inventory. Payment callback and cancel logic live in services/payment_mock/src/payment_mock/api/main.py. Shared signing lives in libs/common/src/common/webhooks.py. Real Compose regression checks live in scripts/test_flow.py.
-- Proposed VM Standard_F8als_v6. The user plans to provide the IP, SSH username and private key path later. Vercel project blinkut-aiopen is staged with --skip-domain. See todo.md. Reserve Dec 26 and 27 for refinement. The repo was private when inspected. Verify actual remote state before release.
+- OCI E5.Flex is live. Vercel project blinkut-aiopen was promoted. See todo.md. Reserve Dec 26 and 27 for refinement. The repo was private when inspected. Verify actual remote state before release.
 
 ## Scope and acceptance
 
 - Phase 1 (Dec 23, built). Real PostgreSQL contention must never grant more than seeded stock. Retries must replay successful reservations even after sellout. Complete the authenticated checkout, durable mock payment and signed webhook flow. Prove success, decline, timeout, duplicate delivery and compensation in Docker. Stop for review.
-- Phase 2 (Dec 23, built locally, deployment deferred). Catalog projection, caching, replay, notifications, limits, waiting room, backpressure, gateway, contracts, RED dashboard and a first deployment benchmark. Ask before provisioning Azure. Budget is USD 100 through January 31. Host is harshith-aiopen.duckdns.org.
-- Phase 3 (Dec 24, built locally). Gemini Flash through the OpenAI SDK, DLQ replay, consumer recovery, nearest store, velocity suggestions, Helm and Next.js demo on Vercel. Demonstrate 500 stores, 20 products and 50,000 units.
+- Phase 2 (Dec 23, deployed). Catalog projection, caching, replay, notifications, limits, waiting room, backpressure, gateway, contracts, RED dashboard and a first deployment benchmark. Ask before provisioning Azure. Budget is USD 100 through January 31. Host is harshith-aiopen.duckdns.org.
+- Phase 3 (Dec 24, deployed). Gemini Flash through the OpenAI SDK, DLQ replay, consumer recovery, nearest store, velocity suggestions, Helm and Next.js demo on Vercel. Demonstrate 500 stores, 20 products and 50,000 units.
 - Dec 25. Integration, interviews and early profiling. Dec 26–27 are buffers for testing and a Go port only if CPU profiling justifies it. Reconcile real k6 results, fix defects, review secrets and public links, finish README (setup, env, demo login, feature status, AI usage), verify incognito access. Deadline Dec 27 at 23:59 IST. Keep the deployment live through Jan 31.
 
 ## Working agreement
@@ -24,7 +24,7 @@ Read this file and ARCHITECTURE.md first, then inspect Git history and status ex
 - Tests and meaningful commits and pushes to origin/main are authorized for this work. Stage by name. Keep messages under 15 words. Update this file and ARCHITECTURE.md with each milestone. Never publish the repo or submit on the user's behalf without approval.
 - Never access temp/. Use gitignored agent_temp/ for scratch, then clean up. Keep .kiro/ local. The old plan there is superseded. Preserve unrelated user edits.
 - Secrets stay in ignored .env and secrets/. Keep .env.example synchronized. Only the mandated public webhook test secret whsec_aiopen_r2_test belongs in Git. Never print expanded Compose configuration or credentials.
-- Start with docker compose up -d --build --wait after configuring .env and generating keys. Build tooling with docker compose build checks. Run docker compose run --rm --no-deps checks pytest scripts/test_flow.py against the local stack with EVAL_ENABLED=true. It creates isolated test SKUs.
+- Build shared images once per service as in README, then docker compose up -d --no-build --wait after configuring .env and generating keys. Build tooling with docker compose build checks. Run docker compose run --rm --no-deps checks pytest scripts/test_flow.py against the local stack with EVAL_ENABLED=true. It creates isolated test SKUs.
 - Inventory API and worker are built. The worker and API share a Docker build. The sold-out shortcut only handles unkeyed requests. Payment Mock persists each intent and callback deadline. Cancellation refunds a capture or leaves a tombstone. Checkout API, saga and worker live in services/checkout/src/checkout/{api/main.py,saga.py,worker/main.py}. Shared worker supervision lives in libs/common/src/common/worker.py.
 - Verified locally with six concurrent checkout requests using two keys for one reservation. Exactly one order and one payment intent. The signed callback confirmed stock. Forced decline released the hold. A three-second payment window with a 30-second callback delay refunded the capture. Defaults restored. Gateway runs at http://127.0.0.1:8088. Tests run inside the network.
 - Repeat compensation tests locally by temporarily overriding DECLINE_RATE=1 on payment-mock for EXPECTED_ORDER=FAILED, or PAYMENT_WINDOW_S=3 on inventory-api and WEBHOOK_MIN_DELAY_S=WEBHOOK_MAX_DELAY_S=30 on payment-mock for EXPECTED_ORDER=REFUNDED. Recreate affected services with docker compose up -d --no-deps --wait. Pass the expected outcome using docker compose run --rm --no-deps -e EXPECTED_ORDER=FAILED checks pytest scripts/test_flow.py -k checkout. Always restore the original service environment afterward.
@@ -45,14 +45,16 @@ Read this file and ARCHITECTURE.md first, then inspect Git history and status ex
 
 - P2.3. Rate and flash tests preconnect sockets before the burst. Verify Retry-After and X-Queue-Position.
 
-- P2.4. Local gateway http://127.0.0.1:8088. Regenerate docs with docker compose run --rm --no-deps checks python scripts/export_contracts.py. Production configuration validated only.
+- P2.4. Local gateway http://127.0.0.1:8088. Regenerate docs with docker compose run --rm --no-deps checks python scripts/export_contracts.py. OCI uses the production overlay.
 
 - P2.5. Grafana at /grafana/ uses admin and GRAFANA_ADMIN_PASSWORD. Test monitoring via scripts/test_flow.py.
 
-- P2.6. Read todo.md for Docker checks and VM rollout. Local throughputs are diagnostic only. Run fault tests separately from expiry because they recreate inventory-api. Azure and the full festival remain pending.
+- P2.6. Read todo.md for Docker checks and VM rollout. Local throughputs are diagnostic only. Run fault tests separately from expiry because they recreate inventory-api. Azure is the planned January migration target.
 
 Phase 3. Use scripts/festival.sql on inventory once migrations and catalog-projector are running. Re-run catalog.replay on upgrades for historical store locations.
 
 Phase 3 backend. Ops endpoint uses an operator bearer token. Keep the CLI inside Docker. Vercel CLI login verified through its Windows Data folder. Recheck Azure access before rollout.
 
 Dec 24 verification. Docker passed 12 non-integration tests, 9 Compose flows, Ruff and Pyright. Local web at http://localhost:3000 uses the Docker image blinkut/web:local. Vercel CLI auth directory is %APPDATA%/com.vercel.cli/Data. Use Docker and never add generated .env.local or .vercel to Git.
+
+Dec 24 live handoff. OCI E5.Flex, 4 OCPUs, 16 GB, Ubuntu 24.04 in Mumbai. SSH as ubuntu using the private key in the user's OCI key directory. ~/blinkut is a release archive, not a Git checkout. The ignored secrets/oci.env is a sensitive local backup of the deployment environment. Keep that file out of containers. Run the public tests in todo.md independently of load. OCI credits expire Jan 20. Plan Azure migration Jan 18–19, preserve DuckDNS and Vercel addresses, keep the service available through Jan 31.
