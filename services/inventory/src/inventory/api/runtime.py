@@ -42,7 +42,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         service_verifier=load_service_token_verifier(settings, SERVICE_NAME),
     )
     identity_key = load_identity_key(settings)
-    db = await Database.open(settings, application_name=APPLICATION_NAME)
+    db = await Database.open(settings, application_name=APPLICATION_NAME, stateless=True)
     batcher = ReserveBatcher.from_settings(db, settings)
     admission = Admission(db)
     app.state.inventory = InventoryRuntime(

@@ -2,6 +2,7 @@ import asyncio
 import random
 import time
 from contextlib import asynccontextmanager
+from typing import Annotated
 from uuid import UUID
 
 import aiohttp
@@ -32,6 +33,46 @@ class Settings(DatabaseSettings, AuthSettings, WebhookSettings):
 
 class Payment(BaseModel):
     amount_paise: int = Field(ge=0)
+
+
+class Intent(Payment):
+    order_id: UUID
+    correlation_id: str = Field(min_length=1, max_length=256)
+
+
+@router.post("/internal/intents")
+async def create_batch(
+    items: Annotated[list[Intent], Field(min_length=1, max_length=64)], request: Request
+) -> list[UUID]:
+    """Acknowledge only orders persisted with the requested amount."""
+    settings: Settings = request.app.state.settings_payment
+    db: Database = request.app.state.db
+    ids = [item.order_id for item in items]
+    if len(set(ids)) != len(ids):
+        raise ProblemError(422, "DUPLICATE_ORDER", "Expected distinct order IDs.")
+    async with db.transaction() as conn:
+        rows = await conn.fetch(
+            """INSERT INTO intents(order_id,amount_paise,correlation_id,status,deliver_at)
+               SELECT id,amount,correlation,
+                 CASE WHEN random() < $4 THEN 'DECLINED' ELSE 'CAPTURED' END,
+                 now()+($5::float8+random()*$6::float8)*interval '1 second'
+               FROM unnest($1::uuid[],$2::bigint[],$3::text[]) AS t(id,amount,correlation)
+               ORDER BY id ON CONFLICT DO NOTHING RETURNING order_id""",
+            ids,
+            [item.amount_paise for item in items],
+            [item.correlation_id for item in items],
+            settings.decline_rate,
+            settings.webhook_min_delay_s,
+            settings.webhook_max_delay_s - settings.webhook_min_delay_s,
+        )
+        if len(rows) == len(ids):
+            return ids
+        # A separate statement sees concurrent inserts that won the conflict.
+        existing = await conn.fetch(
+            "SELECT order_id,amount_paise FROM intents WHERE order_id=ANY($1::uuid[])", ids
+        )
+        amounts = {r["order_id"]: r["amount_paise"] for r in existing}
+        return [item.order_id for item in items if amounts.get(item.order_id) == item.amount_paise]
 
 
 @router.post("/internal/intents/{order_id}")

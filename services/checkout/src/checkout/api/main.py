@@ -49,7 +49,7 @@ async def lifespan(app: FastAPI):
     app.state.signer = load_service_token_signer(settings, "checkout")
     app.state.checkout = settings
     app.state.limits = Limits()
-    db = await Database.open(settings, application_name="checkout-api")
+    db = await Database.open(settings, application_name="checkout-api", stateless=True)
     app.state.db = db
     readiness(app).add("postgres", db.ping)
     try:

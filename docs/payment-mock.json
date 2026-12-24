@@ -26,6 +26,33 @@
         "title": "HealthStatus",
         "type": "object"
       },
+      "Intent": {
+        "properties": {
+          "amount_paise": {
+            "minimum": 0.0,
+            "title": "Amount Paise",
+            "type": "integer"
+          },
+          "correlation_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "order_id": {
+            "format": "uuid",
+            "title": "Order Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount_paise",
+          "order_id",
+          "correlation_id"
+        ],
+        "title": "Intent",
+        "type": "object"
+      },
       "Payment": {
         "properties": {
           "amount_paise": {
@@ -135,6 +162,61 @@
         "tags": [
           "health"
         ]
+      }
+    },
+    "/internal/intents": {
+      "post": {
+        "description": "Acknowledge only orders persisted with the requested amount.",
+        "operationId": "create_batch_internal_intents_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "items": {
+                  "$ref": "#/components/schemas/Intent"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "title": "Items",
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "title": "Response Create Batch Internal Intents Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "summary": "Create Batch"
       }
     },
     "/internal/intents/{order_id}": {

@@ -257,4 +257,23 @@ On the OCI VM, k6 called the gateway over TLS with the public hostname resolved 
 
 All orders confirmed with no oversell or shedding. Over the 6,000-order run including preparation and settlement, sampled container CPU seconds fell from 232 to 163. Mock provider CPU fell from 29 to 8, and checkout workers from 39 to 15. PostgreSQL consumed 48 seconds in the revised run. This is a whole-system comparison with normal background work, not attribution to one change. Callback batches now contain 16 deliveries so a single slow response holds up fewer acknowledgements. A crash before acknowledgement can redeliver a signed event with the same ID.
 
-A separate Docker Desktop client microbenchmark sent 8,000 signed 180-byte posts per round at concurrency 16 to a Go HTTP 204 receiver. One CPU per client, three rounds, median requests/s were HTTPX 779, aiohttp 2,863 and Go net/http 18,090. It excluded JSON parsing, databases and business logic. No Go service is deployed. The provider accounted for about 5% of revised container CPU, so replacing that client alone cannot close the throughput gap.
+A separate Docker Desktop client microbenchmark sent 8,000 signed 180-byte posts per round at concurrency 16 to a Go HTTP 204 receiver. One CPU per client, three rounds, median requests/s were HTTPX 779, aiohttp 2,863 and Go net/http 18,090. It excluded JSON parsing, databases and business logic. This first benchmark preceded the Go deployment. The provider accounted for about 5% of revised container CPU, so replacing that client alone cannot close the throughput gap.
+
+## Checkout hot path · Dec 25 IST
+
+Checkout calls the private Go inventory endpoint in [services/attach](services/attach/main.go). It verifies the checkout Ed25519 token, caches only the last verified token through its expiry plus configured skew, and bounds database concurrency to 16. The existing inventory.attach_reservation function still owns the atomic transition and owner check. The Python endpoint remains available for comparison and rollback. Both use the same hold window. Prometheus scrapes the Go request count, overload and server failures, and cumulative duration on port 9000.
+
+The Python checkout worker groups up to 64 intent creations in a single authenticated request. PostgreSQL inserts missing intents together and rechecks amounts on conflicts. Only matching acknowledgements can clear pending work. Signed callbacks and cancellations remain per order. Stateless API pools omit asyncpg's session reset query. This is safe only while handlers avoid session settings, session locks and LISTEN. Worker pools keep the normal reset.
+
+Same VM, same checkout-only k6 scenario as above, 6,000 pre-reserved orders and 64 VUs. Each row includes previous changes.
+
+| Change | Accepted/s | p95 | Container CPU seconds including preparation and drain |
+| --- | ---: | ---: | ---: |
+| Python payment batches | 627 | 174 ms | 148 |
+| Go attachment | 702 | 141 ms | 143 |
+| Go attachment repeat | 716 | 135 ms | 144 |
+| Stateless Python API pools | 773 | 134 ms | 139 |
+
+Each run confirmed 6,000 with zero errors, shedding or oversell. In the last run, checkout commits dropped to about 39k from 57k for the Go repeat. PostgreSQL used 42.8 CPU seconds, checkout API 21.5 and Go 1.6. Only 947 of the new orders had confirmed at the first sample with all 6,000 accepted. The rest drained asynchronously. At 3,000 completed purchases/s, eight logical CPUs would allow 2.67 ms total CPU per purchase. The sampled PostgreSQL cost alone was about 7.1 ms per purchase across this workload. The next experiment should measure SQL time, WAL and per-order writes before another language port.
+
+A separate two-second test targeting 3,000/s exhausted 128 k6 VUs. k6 reported 4,704 dropped iterations and 1,297 attempted requests. The API shed 64 and accepted 1,233, all of which confirmed. The generator failed its arrival threshold. The first inventory audit after the ordinary TTL found 33 attached holds still pending. An attach can commit before checkout gets a database connection to create the order. A retry uses the same order ID. Without a retry the extended hold must expire. No order was paid twice.

@@ -110,6 +110,13 @@ async def init_connection(conn: Connection) -> None:
     )
 
 
+async def _stateless_reset(conn: Connection) -> None:
+    # asyncpg already rolls back unfinished transactions before invoking this hook.
+    # Only request pools without session settings, LISTEN or session locks opt in.
+    if conn.is_in_transaction():
+        await conn.execute("ROLLBACK")
+
+
 class Database:
     """asyncpg pool whose acquire waits at most `acquire_timeout_s` before shedding.
 
@@ -129,6 +136,7 @@ class Database:
         *,
         application_name: str,
         acquire_timeout_s: float | None = None,
+        stateless: bool = False,
     ) -> Self:
         """Create the pool; `acquire_timeout_s` defaults to `QUEUE_BUDGET_MS`.
 
@@ -142,6 +150,7 @@ class Database:
                 min_size=settings.db_pool_min_size,
                 max_size=settings.db_pool_max_size,
                 init=init_connection,
+                reset=_stateless_reset if stateless else None,
                 server_settings={"application_name": application_name},
             )
         except Exception as exc:

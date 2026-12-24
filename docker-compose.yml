@@ -222,6 +222,22 @@ services:
       postgres:
         condition: service_healthy
 
+  inventory-attach:
+    image: blinkut/attach:local
+    build: ./services/attach
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory
+      PAYMENT_WINDOW_S: ${PAYMENT_WINDOW_S:-600}
+      RESERVATION_GRACE_S: ${RESERVATION_GRACE_S:-60}
+      JWT_LEEWAY_S: ${JWT_LEEWAY_S:-30}
+    secrets: [jwks.json]
+    healthcheck:
+      test: [CMD, /attach, health]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
   inventory-api:
     <<: *python-service
     image: blinkut/inventory:local
@@ -309,7 +325,7 @@ services:
       DB_POOL_MIN_SIZE: ${CHECKOUT_API_DB_POOL_MIN_SIZE:-12}
       DB_POOL_MAX_SIZE: ${CHECKOUT_API_DB_POOL_MAX_SIZE:-20}
       QUEUE_BUDGET_MS: ${QUEUE_BUDGET_MS:-150}
-      INVENTORY_INTERNAL_URL: ${INVENTORY_INTERNAL_URL:-http://inventory-api:8000}
+      INVENTORY_INTERNAL_URL: ${INVENTORY_INTERNAL_URL:-http://inventory-attach:8000}
       INVENTORY_ATTACH_TIMEOUT_MS: ${INVENTORY_ATTACH_TIMEOUT_MS:-800}
       RESERVATION_GRACE_S: ${RESERVATION_GRACE_S:-60}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:?set WEBHOOK_SECRET}

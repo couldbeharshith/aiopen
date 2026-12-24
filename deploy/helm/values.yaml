@@ -2,6 +2,7 @@ registry: blinkut
 tag: local
 broker: redpanda:9092
 services:
+  inventory-attach: {image: attach, keys: [jwks.json]}
   inventory-api: {image: inventory, replicas: 3, keys: [jwks.json, identity.pem]}
   inventory-worker: {image: inventory, replicas: 2, worker: true}
   checkout-api: {image: checkout, replicas: 2, keys: [jwks.json, service-checkout.pem]}

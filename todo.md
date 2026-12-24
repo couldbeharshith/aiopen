@@ -108,3 +108,19 @@ docker compose exec -T postgres sh -s -- bench-1798121396237 47017 < loadtest/re
 Use the new run's ID and count for any rerun. Check the printed inventory totals as well as the ID comparison. All public tests passed separately. The full 128-user test can temporarily delay checkout for anyone on the demo.
 
 The paced run was bench-1798121805446 with 50000 accepted. To audit it, substitute those arguments in the command above. The checkout-only run was bench-1798121367210 with 1000 accepted.
+
+## Dec 25 · checkout profiling
+
+- [x] Compare Python batches, Go attachment and pool resets with the same 6,000 reservations and 64 concurrent users. See ARCHITECTURE.md. Run IDs in order were bench-1798137060785, bench-1798137578034, bench-1798137612613 and bench-1798137693351.
+- [x] Test the 3,000/s target with RATE=3000 and VUS=128. Run bench-1798137794049 failed the arrival threshold. Separate generator drops from HTTP 429s.
+- [x] Verify checkout ownership, concurrent replay, expiry, decline, late capture refund and metrics in Docker. CI runs the Go image build and tests.
+- [ ] Before targeting 3,000 sustained payments/s, isolate the PostgreSQL cost of reservation, saga, outbox and read-model writes. Check pressure after attachment and before order creation. Run k6 separately from the app for capacity claims.
+
+For the colocated diagnostic, run from the VM deployment directory.
+
+```sh
+ip=$(sudo docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' blinkut-gateway-1)
+sudo docker run --rm --network blinkut_default --add-host harshith-aiopen.duckdns.org:$ip \
+  -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q \
+  -e BASE=https://harshith-aiopen.duckdns.org -e MODE=checkout -e N=6000 -e VUS=64 /tests/sale.ts
+```

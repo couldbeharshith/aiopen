@@ -79,7 +79,7 @@ class Listings:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = Settings()  # pyright: ignore[reportCallIssue]
-    db = await Database.open(settings, application_name="catalog-api")
+    db = await Database.open(settings, application_name="catalog-api", stateless=True)
     readiness(app).add("postgres", db.ping)
     listings = Listings(db, settings.l1_ttl_ms / 1000)
     app.state.listings = listings

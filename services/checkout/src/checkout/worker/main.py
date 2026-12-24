@@ -35,6 +35,31 @@ async def claim_actions(db: Database):
         )
 
 
+async def create_batch(client, signer, orders):
+    payload = [
+        {
+            "order_id": str(o["id"]),
+            "amount_paise": o["amount_paise"],
+            "correlation_id": o["correlation_id"],
+        }
+        for o in orders
+    ]
+    try:
+        async with client.post(
+            "/internal/intents",
+            json=payload,
+            headers=signer.authorization_header("payment-mock"),
+            allow_redirects=False,
+        ) as response:
+            if response.status != 200:
+                raise aiohttp.ClientError()
+            accepted = set(await response.json())
+    except (aiohttp.ClientError, TimeoutError):
+        log.warning("payment.batch_retry", size=len(orders))
+        return []
+    return [o for o in orders if str(o["id"]) in accepted]
+
+
 async def send_action(client, db, signer, order):
     path = f"/internal/intents/{order['id']}"
     if order["action"] == "cancel":
@@ -89,8 +114,15 @@ async def actions(db: Database, settings: Settings):
         while True:
             rows = await claim_actions(db)
             if rows:
-                sent = await asyncio.gather(*(send_action(client, db, signer, row) for row in rows))
-                await acknowledge(db, [row for row in sent if row is not None])
+                creates = [row for row in rows if row["action"] == "create"]
+                if len(creates) > 1:
+                    await acknowledge(db, await create_batch(client, signer, creates))
+                    rows = [row for row in rows if row["action"] != "create"]
+                if rows:
+                    sent = await asyncio.gather(
+                        *(send_action(client, db, signer, row) for row in rows)
+                    )
+                    await acknowledge(db, [row for row in sent if row is not None])
             else:
                 await asyncio.sleep(settings.saga_runner_interval_ms / 1000)
 
