@@ -6,6 +6,8 @@ A festival drop of 50,000 units across 500 Bengaluru stores. Shoppers can browse
 
 **Checkout profiling · 25 Dec IST.** On the same VM, k6 measured 291 → 773 accepted checkouts/s at 64 VUs with pre-reserved stock. All 6,000 orders subsequently confirmed. [Python and Go comparison](ARCHITECTURE.md#checkout-hot-path--dec-25-ist). Existing installations should set `INVENTORY_INTERNAL_URL=http://inventory-attach:8000` in .env and rebuild Compose. Docker builds and tests Go automatically.
 
+[Public festival rerun · 25 Dec IST](loadtest/results/oci-festival-go.json) averaged **77.0 accepted purchases/s** with 128 VUs, down from 213.32/s. All 50,000 orders confirmed with zero shedding, errors or oversell. The separate 3,000/s checkout arrival test failed its target.
+
 ## Live load tests · 24 Dec
 
 k6 ran outside OCI against the public HTTPS API in Mumbai. The server has 4 AMD OCPUs (8 vCPUs), 16 GB RAM and a 100 GB boot volume. [Reproduction commands](todo.md#reproduce-the-dec-24-tests) and [raw summaries](loadtest/results) are included.

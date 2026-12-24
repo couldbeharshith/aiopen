@@ -124,3 +124,5 @@ sudo docker run --rm --network blinkut_default --add-host harshith-aiopen.duckdn
   -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q \
   -e BASE=https://harshith-aiopen.duckdns.org -e MODE=checkout -e N=6000 -e VUS=64 /tests/sale.ts
 ```
+
+Public rerun bench-1798137836983 on 0d50119 matched 50,000 reservations, captures and orders across 10,000 SKUs. Zero remaining holds or oversell. Overload run bench-1798137794049 matched 1,233 and released all 4,767 other units. Repeat the public comparison from a stable separate load host before drawing conclusions about the regression.
