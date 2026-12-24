@@ -1,0 +1,21 @@
+{
+  "mode": "hammer",
+  "stores": 1,
+  "products": 1,
+  "stock": 50,
+  "vus": 80,
+  "rate": 0,
+  "attempted": 500,
+  "dropped": 0,
+  "accepted": 50,
+  "attempted_rps": 446.82752457551385,
+  "accepted_rps": 44.68275245755139,
+  "operation_p95_ms": 96.43022235,
+  "sold_out": 450,
+  "shed": 0,
+  "unexpected_error_rate": 0,
+  "held": 50,
+  "confirmed": 0,
+  "oversell": 0,
+  "mismatches": 0
+}

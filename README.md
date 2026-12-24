@@ -4,6 +4,19 @@ A festival drop of 50,000 units across 500 Bengaluru stores. Shoppers can browse
 
 **Start with the [ten-minute architecture review](ARCHITECTURE.md#ten-minute-review)** for the inventory race, saga, diagram, data model and measurements. [Live store](https://blinkut-aiopen.vercel.app) · [Inventory API](https://harshith-aiopen.duckdns.org/docs/inventory.json) · [Events](https://harshith-aiopen.duckdns.org/docs/events.json)
 
+## Live load tests · 24 Dec
+
+k6 ran outside OCI against the public HTTPS API in Mumbai. The server has 4 AMD OCPUs (8 vCPUs), 16 GB RAM and a 100 GB boot volume. [Reproduction commands](todo.md#reproduce-the-dec-24-tests) and [raw summaries](loadtest/results) are included.
+
+| Workload | Attempted/s | Accepted | p95 | Unexpected errors | Oversold |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Single SKU, 50 units | 446.83 | 50 / 500 | 96 ms | 0% | 0 |
+| Pre-reserved checkout | 99.84 | 1,000 / 1,000 | 109 ms | 0% | 0 |
+| Festival, paced over 400 seconds | 124.98 | 50,000 / 50,000 | 56 ms | 0% | 0 |
+| Festival, 128 concurrent users | 213.32 | 47,017 / 50,000 | 1,474 ms | 0% | 0 |
+
+Throughput counts purchase attempts during the active scenario, excluding seeding and settlement. p95 measures the last HTTP operation per attempt. Festival attempts also fetch a listing and reserve stock. The burst returned **2,983 HTTP 429s** with Retry-After. The single-SKU run returned 450 expected sold-out responses. These outcomes are counted separately from unexpected errors. Catalog p95 was 43 ms paced and 79 ms during the burst. The paced run confirmed every order with no shedding or dropped iterations. All 47,017 accepted orders eventually confirmed. The [settlement notes](ARCHITECTURE.md#what-failed-first-under-load) explain why k6 initially counted fewer confirmations. These runs do not establish 3,000 checkout requests per second.
+
 ## Run locally
 
 Use Docker with Compose v2. Copy [.env.example](.env.example) to `.env` on a fresh checkout. Replace every change-me value and set OPS_API_KEY with independent URL-safe random strings. Keep EVAL_ENABLED=true for the test suite. The webhook value is the competition's public mock fixture. For model summaries, supply LLM_API_KEY and set LLM_BASE_URL and LLM_MODEL to the provider's OpenAI-compatible endpoint and model. Without a provider the incident endpoint returns telemetry.

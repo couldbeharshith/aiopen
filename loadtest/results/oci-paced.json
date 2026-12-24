@@ -1,0 +1,22 @@
+{
+  "mode": "festival",
+  "stores": 500,
+  "products": 20,
+  "stock": 5,
+  "vus": 64,
+  "rate": 125,
+  "attempted": 50000,
+  "dropped": 0,
+  "accepted": 50000,
+  "attempted_rps": 124.9768792773337,
+  "accepted_rps": 124.9768792773337,
+  "operation_p95_ms": 55.69865155,
+  "catalog_p95_ms": 42.718707999999985,
+  "sold_out": 0,
+  "shed": 0,
+  "unexpected_error_rate": 0,
+  "held": 0,
+  "confirmed": 50000,
+  "oversell": 0,
+  "mismatches": 0
+}

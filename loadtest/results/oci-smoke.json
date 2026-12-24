@@ -1,0 +1,21 @@
+{
+  "mode": "smoke",
+  "stores": 1,
+  "products": 1,
+  "stock": 5,
+  "vus": 5,
+  "rate": 0,
+  "attempted": 5,
+  "dropped": 0,
+  "accepted": 5,
+  "attempted_rps": 45.04504504504504,
+  "accepted_rps": 45.04504504504504,
+  "operation_p95_ms": 33.3613418,
+  "sold_out": 0,
+  "shed": 0,
+  "unexpected_error_rate": 0,
+  "held": 0,
+  "confirmed": 5,
+  "oversell": 0,
+  "mismatches": 0
+}

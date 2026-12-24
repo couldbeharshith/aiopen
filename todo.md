@@ -96,3 +96,15 @@ docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q -e BASE=htt
 ```
 
 For the January migration, provision Azure first and verify ingress. Pause purchases and drain pending callbacks, outboxes and consumers. Stop writers before taking a consistent backup of databases, broker state, Redis, Caddy data and keys. Transfer privately, restore the same Compose project on the new host and verify it before changing DuckDNS. Keep the old host read-only during propagation. Check TLS, checkout, metrics and the Vercel origin again. Roll back before reopening writes if verification fails. Avoid accepting purchases on both hosts.
+
+## Reproduce the Dec 24 tests
+
+Run the checkout, hammer and festival commands above separately. For a paced festival replace -e VUS=128 with -e VUS=64 -e RATE=125. Each run creates fresh SKUs. Retain the bench ID printed by k6 and the accepted count in its JSON. Wait for settlement before comparing the three ledgers. From the deployment directory run
+
+```sh
+docker compose exec -T postgres sh -s -- bench-1798121396237 47017 < loadtest/reconcile.sh
+```
+
+Use the new run's ID and count for any rerun. Check the printed inventory totals as well as the ID comparison. All public tests passed separately. The full 128-user test can temporarily delay checkout for anyone on the demo.
+
+The paced run was bench-1798121805446 with 50000 accepted. To audit it, substitute those arguments in the command above. The checkout-only run was bench-1798121367210 with 1000 accepted.

@@ -38,7 +38,7 @@ export const options = {
     sale: rate ? {
       executor: "constant-arrival-rate", rate, timeUnit: "1s", duration: n / rate + "s",
       preAllocatedVUs: vus, maxVUs: vus,
-    } : { executor: "shared-iterations", vus, iterations: n, maxDuration: "120s" },
+    } : { executor: "shared-iterations", vus, iterations: n, maxDuration: festival ? "12m" : "120s" },
   },
   thresholds: {
     attempted: ["count==" + n],
