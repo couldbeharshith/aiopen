@@ -21,7 +21,7 @@
 		request_header X-Real-IP {remote_host}
 		respond @disabled 404
 		respond @options 204
-		reverse_proxy /api/stores/*/products {
+		reverse_proxy /api/stores/* {
 			dynamic a catalog-api 8000 {
 				refresh 2s
 				versions ipv4

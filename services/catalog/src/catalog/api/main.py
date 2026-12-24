@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 import orjson
 import xxhash
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Query, Request, Response
 from prometheus_client import Counter
 from pydantic import BaseModel, Field
 
@@ -107,6 +107,62 @@ async def products(storeId: str, request: Request):
     if any(t.strip() in ("*", tag, tag[2:]) for t in tags):
         return Response(status_code=304, headers=headers)
     return Response(body, media_type="application/json", headers=headers)
+
+
+class Nearby(BaseModel):
+    store_id: str
+    distance_km: float
+    available: int
+
+
+@router.get("/api/stores/{storeId}/nearest")
+async def nearest(
+    storeId: str, product_id: str, request: Request, qty: int = Query(1, ge=1)
+) -> Nearby | None:
+    """Closest other store to the selected branch. Reserve there to secure stock."""
+    async with request.app.state.listings.db.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT b.store_id, available, 6371*acos(least(1,greatest(-1,
+              sin(radians(a.lat))*sin(radians(b.lat))+
+              cos(radians(a.lat))*cos(radians(b.lat))*cos(radians(a.lon-b.lon))
+            ))) AS distance_km
+            FROM locations a JOIN locations b ON a.store_id<>b.store_id
+            JOIN stock s ON s.store_id=b.store_id
+            WHERE a.store_id=$1 AND product_id=$2 AND available >= $3
+              AND (a.lat<>0 OR a.lon<>0) AND (b.lat<>0 OR b.lon<>0)
+            ORDER BY distance_km,b.store_id LIMIT 1""",
+            storeId,
+            product_id,
+            qty,
+        )
+        return Nearby(**row) if row else None
+
+
+class Suggestion(BaseModel):
+    product_id: str
+    name: str
+    sold_15m: int
+    available: int
+    replenish: int
+
+
+@router.get("/api/stores/{storeId}/restock-suggestions")
+async def suggestions(storeId: str, request: Request) -> list[Suggestion]:
+    """Units needed for the next hour at the last 15 minutes' confirmed sales rate."""
+    async with request.app.state.listings.db.acquire() as conn:
+        rows = await conn.fetch(
+            """
+          WITH demand AS (
+            SELECT product_id,sum(qty) sold_15m FROM sales
+            WHERE store_id=$1 AND sold_at>now()-interval '15 minutes' GROUP BY product_id
+          )
+          SELECT product_id,name,sold_15m,available,4*sold_15m-available replenish
+          FROM demand JOIN stock USING(product_id) JOIN products USING(product_id)
+          WHERE store_id=$1 AND 4*sold_15m>available ORDER BY replenish DESC,product_id""",
+            storeId,
+        )
+        return [Suggestion(**row) for row in rows]
 
 
 app = create_app("catalog", [router], lifespan, title="Catalog")

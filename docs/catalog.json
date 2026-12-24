@@ -47,6 +47,29 @@
         "title": "Listing",
         "type": "object"
       },
+      "Nearby": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "integer"
+          },
+          "distance_km": {
+            "title": "Distance Km",
+            "type": "number"
+          },
+          "store_id": {
+            "title": "Store Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "store_id",
+          "distance_km",
+          "available"
+        ],
+        "title": "Nearby",
+        "type": "object"
+      },
       "Product": {
         "properties": {
           "available": {
@@ -107,6 +130,39 @@
         "title": "ReadinessStatus",
         "type": "object"
       },
+      "Suggestion": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "product_id": {
+            "title": "Product Id",
+            "type": "string"
+          },
+          "replenish": {
+            "title": "Replenish",
+            "type": "integer"
+          },
+          "sold_15m": {
+            "title": "Sold 15M",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "product_id",
+          "name",
+          "sold_15m",
+          "available",
+          "replenish"
+        ],
+        "title": "Suggestion",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -161,6 +217,74 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/stores/{storeId}/nearest": {
+      "get": {
+        "description": "Closest other store to the selected branch. Reserve there to secure stock.",
+        "operationId": "nearest_api_stores__storeId__nearest_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "storeId",
+            "required": true,
+            "schema": {
+              "title": "Storeid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "title": "Product Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "qty",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Qty",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Nearby"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Nearest Api Stores  Storeid  Nearest Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Nearest"
+      }
+    },
     "/api/stores/{storeId}/products": {
       "get": {
         "operationId": "products_api_stores__storeId__products_get",
@@ -201,6 +325,50 @@
           }
         },
         "summary": "Products"
+      }
+    },
+    "/api/stores/{storeId}/restock-suggestions": {
+      "get": {
+        "description": "Units needed for the next hour at the last 15 minutes' confirmed sales rate.",
+        "operationId": "suggestions_api_stores__storeId__restock_suggestions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "storeId",
+            "required": true,
+            "schema": {
+              "title": "Storeid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Suggestion"
+                  },
+                  "title": "Response Suggestions Api Stores  Storeid  Restock Suggestions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Suggestions"
       }
     },
     "/healthz": {

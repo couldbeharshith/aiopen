@@ -169,6 +169,14 @@ async def test_projection_and_notifications(client):
     assert await listing(0) != tag
     order = (await checkout(client, user, reservation, "catalog")).raise_for_status().json()
     await wait_for_order(client, user, order, sku, "CONFIRMED")
+    for _ in range(80):
+        response = await client.get(url.removesuffix("products") + "restock-suggestions")
+        rows = response.raise_for_status().json()
+        if any(row["product_id"] == sku["product_id"] and row["replenish"] == 4 for row in rows):
+            break
+        await asyncio.sleep(0.1)
+    else:
+        pytest.fail("Confirmed sale missing from velocity")
     events = []
     for _ in range(60):
         events = (

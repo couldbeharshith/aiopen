@@ -203,3 +203,9 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 - **P2.5** (2026-12-23): Grafana provisions Prometheus, Loki and 13 panels. Vector forwards structured logs.
 
 - **P2.6** (2026-12-23): k6 scenarios, reset timeout fix, batched action acknowledgements, verified service token reuse, warm pools and per-replica routing.
+
+## Festival and replenishment
+
+Pipe scripts/festival.sql into docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U inventory. New rows and outbox records commit together. Re-running preserves purchases. Docker verified 500 synthetic Bengaluru locations, 20 items and 50,000 units. BLR-001 lacks F06, BLR-002 holds its five extra units.
+
+The catalog projects versioned locations and confirmed quantities keyed by reservation. Retrying a partially projected event is safe. /nearest ranks in-stock branches by great-circle distance from the selected store (about 500 candidates, no routing service). Exclude unknown coordinates. The client reserves at that store using the normal guarded write. A concurrent buyer can still win. /restock-suggestions subtracts availability from one hour of projected demand using the last 15 minutes of confirmations. This is a short-term heuristic.

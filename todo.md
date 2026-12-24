@@ -22,7 +22,8 @@ Check off verified work as it lands. Keep production evidence separate from loca
 ## Dec 24 · Phase 3 · Complete features after approval
 - [ ] Gemini via OpenAI SDK with read-only metric and log tools. Demonstrate an incident.
 - [ ] DLQ inspection and replay, kill a consumer and verify recovery.
-- [ ] Seed 500 stores, 20 products, 50,000 units. Nearest store, velocity suggestions, Helm.
+- [x] Seed 500 stores, 20 products, 50,000 units. Nearest store and velocity suggestions.
+- [ ] Helm chart and render checks.
 - [ ] Next.js demo on Vercel, public API integration and incognito walkthrough.
 
 ## Dec 25 · Integration and feature freeze
@@ -72,3 +73,5 @@ docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q -e BASE=htt
 docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q -e BASE=https://harshith-aiopen.duckdns.org -e MODE=checkout -e N=1000 -e RATE=100 -e VUS=64 /tests/sale.ts
 docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q -e BASE=https://harshith-aiopen.duckdns.org -e MODE=festival -e N=50000 -e VUS=256 /tests/sale.ts
 ```
+
+Festival setup and rerun instructions are in ARCHITECTURE.md.

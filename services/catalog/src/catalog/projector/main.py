@@ -5,7 +5,14 @@ from datetime import UTC, datetime
 from prometheus_client import Histogram
 
 from common.db import Database
-from common.events import EVENT_REGISTRY, InventoryEventData, ProductUpserted, StockAdjusted
+from common.events import (
+    EVENT_REGISTRY,
+    InventoryEventData,
+    ProductUpserted,
+    ReservationConfirmed,
+    StockAdjusted,
+    StoreUpserted,
+)
 from common.kafka.consumer import ConsumedEvent, Subscription
 from common.logging import configure_logging
 from common.metrics import start_metrics_server
@@ -15,7 +22,7 @@ from common.worker import WorkerSettings
 TYPES = frozenset(
     name
     for name, spec in EVENT_REGISTRY.items()
-    if issubclass(spec.model, (InventoryEventData, ProductUpserted))
+    if issubclass(spec.model, (InventoryEventData, ProductUpserted, StoreUpserted))
 )
 lag = Histogram(
     "catalog_projection_seconds",
@@ -27,7 +34,17 @@ lag = Histogram(
 async def project(db: Database, envelope):
     data = envelope.data
     async with db.acquire() as conn:
-        if isinstance(data, ProductUpserted):
+        if isinstance(data, StoreUpserted):
+            await conn.execute(
+                """INSERT INTO locations VALUES ($1,$2,$3,$4)
+              ON CONFLICT(store_id) DO UPDATE SET lat=excluded.lat,lon=excluded.lon,
+              version=excluded.version WHERE locations.version<excluded.version""",
+                data.store_id,
+                data.lat,
+                data.lon,
+                envelope.aggregate_version,
+            )
+        elif isinstance(data, ProductUpserted):
             await conn.execute(
                 """INSERT INTO products VALUES ($1,$2,$3,$4)
                    ON CONFLICT(product_id) DO UPDATE SET name=excluded.name,
@@ -39,6 +56,16 @@ async def project(db: Database, envelope):
                 envelope.aggregate_version,
             )
         elif isinstance(data, InventoryEventData):
+            if isinstance(data, ReservationConfirmed):
+                await conn.execute(
+                    """INSERT INTO sales VALUES ($1,$2,$3,$4,$5)
+                     ON CONFLICT DO NOTHING""",
+                    data.reservation_id,
+                    data.store_id,
+                    data.product_id,
+                    data.qty,
+                    envelope.time,
+                )
             # Reseed releases and stock.adjusted may share the same version.
             await conn.execute(
                 """INSERT INTO stock VALUES ($1,$2,$3,$4,coalesce($5,false))
