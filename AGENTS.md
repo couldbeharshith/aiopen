@@ -4,18 +4,18 @@ The hiring challenge rewards zero oversell, sustained checkout throughput and a 
 
 ## New thread handoff
 
-Read this file and ARCHITECTURE.md first, then inspect Git history and status excluding temp/. The user explicitly authorized Python, Docker-only execution, focused tests, simplifying the existing plan and meaningful commits and pushes to origin/main. Phase 1 and local Phase 2 are complete. The user will provide the VM separately. Phase 3 authorized. VM will be provided by the user. Read todo.md for progress. Keep Python and measure before and after changes. Stop after Phase 3 and deployment verification. Do not automatically start another phase based on dates. The user wants a clean, high-performance project a hiring judge can navigate in ten minutes.
+Read this file and ARCHITECTURE.md first, then inspect Git history and status excluding temp/. The user explicitly authorized Python, Docker-only execution, focused tests, simplifying the existing plan and meaningful commits and pushes to origin/main. Phases 1–3 are complete locally. The user explicitly deferred Azure again on Dec 24. Wait for VM access before continuing deployment. Read todo.md for progress. Keep Python and measure before and after changes. Stop after Phase 3 and deployment verification. Do not automatically start another phase based on dates. The user wants a clean, high-performance project a hiring judge can navigate in ten minutes.
 
 - As of Dec 23, pushed e85569e (inventory) and e7d8ab8 (payments). Docker reproduced the last-unit 409 bug before the fix. Last-unit replay, 80 requests for 17 units, and the HMAC raw-byte and timestamp test passed locally. Local measurements are in ARCHITECTURE.md. No public performance claim yet.
-- Local .env already exists with independent random credentials and one Gemini key. Keep it and secrets/ private. User permits editing .env. Never mount the whole .env in a service. Use LLM_API_KEY, LLM_BASE_URL and LLM_MODEL via the OpenAI Python client in Phase 3. Do not call the LLM for checkout.
+- Local .env already exists with independent random credentials and one Gemini key. Keep it and secrets/ private. User permits editing .env. Never mount the whole .env in a service. Use LLM_API_KEY, LLM_BASE_URL and LLM_MODEL via the OpenAI Python client for incident analysis. Do not call the LLM for checkout.
 - Leave unrelated edits alone, especially migrations/.gitkeep. Inventory SQL and batcher live in services/inventory. Payment callback and cancel logic live in services/payment_mock/src/payment_mock/api/main.py. Shared signing lives in libs/common/src/common/webhooks.py. Real Compose regression checks live in scripts/test_flow.py.
-- User is provisioning Standard_F8als_v6. Ask the user for one only when needed. Vercel is the later Next.js target. Reserve Dec 26 and 27 for refinement. The repo was private when inspected. Verify actual remote state before release.
+- Proposed VM Standard_F8als_v6. The user plans to provide the IP, SSH username and private key path later. Vercel project blinkut-aiopen is staged with --skip-domain. See todo.md. Reserve Dec 26 and 27 for refinement. The repo was private when inspected. Verify actual remote state before release.
 
 ## Scope and acceptance
 
 - Phase 1 (Dec 23, built). Real PostgreSQL contention must never grant more than seeded stock. Retries must replay successful reservations even after sellout. Complete the authenticated checkout, durable mock payment and signed webhook flow. Prove success, decline, timeout, duplicate delivery and compensation in Docker. Stop for review.
 - Phase 2 (Dec 23, built locally, deployment deferred). Catalog projection, caching, replay, notifications, limits, waiting room, backpressure, gateway, contracts, RED dashboard and a first deployment benchmark. Ask before provisioning Azure. Budget is USD 100 through January 31. Host is harshith-aiopen.duckdns.org.
-- Phase 3 (Dec 24, in progress). Gemini Flash through the OpenAI SDK, DLQ replay, consumer recovery, nearest store, velocity suggestions, Helm and Next.js demo on Vercel. Demonstrate 500 stores, 20 products and 50,000 units.
+- Phase 3 (Dec 24, built locally). Gemini Flash through the OpenAI SDK, DLQ replay, consumer recovery, nearest store, velocity suggestions, Helm and Next.js demo on Vercel. Demonstrate 500 stores, 20 products and 50,000 units.
 - Dec 25. Integration, interviews and early profiling. Dec 26–27 are buffers for testing and a Go port only if CPU profiling justifies it. Reconcile real k6 results, fix defects, review secrets and public links, finish README (setup, env, demo login, feature status, AI usage), verify incognito access. Deadline Dec 27 at 23:59 IST. Keep the deployment live through Jan 31.
 
 ## Working agreement
@@ -54,3 +54,5 @@ Read this file and ARCHITECTURE.md first, then inspect Git history and status ex
 Phase 3. Use scripts/festival.sql on inventory once migrations and catalog-projector are running. Re-run catalog.replay on upgrades for historical store locations.
 
 Phase 3 backend. Ops endpoint uses an operator bearer token. Keep the CLI inside Docker. Vercel CLI login verified through its Windows Data folder. Recheck Azure access before rollout.
+
+Dec 24 verification. Docker passed 12 non-integration tests, 9 Compose flows, Ruff and Pyright. Local web at http://localhost:3000 uses the Docker image blinkut/web:local. Vercel CLI auth directory is %APPDATA%/com.vercel.cli/Data. Use Docker and never add generated .env.local or .vercel to Git.

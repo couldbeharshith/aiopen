@@ -24,11 +24,13 @@ Check off verified work as it lands. Keep production evidence separate from loca
 - [x] DLQ inspection and replay, kill a consumer and verify recovery.
 - [x] Seed 500 stores, 20 products, 50,000 units. Nearest store and velocity suggestions.
 - [x] Helm chart and render checks.
-- [ ] Next.js demo on Vercel, public API integration and incognito walkthrough.
+- [x] Next.js demo tested in desktop and mobile Chromium. Vercel build staged without a production alias.
+- [ ] After Azure, promote the staged deployment and verify the public API and incognito walkthrough.
 
 ## Dec 25 · Integration and feature freeze
 - [ ] Rehearse automated grader and interview. Profile CPU, database waits, broker lag and cache.
-- [ ] README setup, env, test logins, feature status, AI log, results and architecture review.
+- [x] README setup, env, test logins, feature status and AI log.
+- [ ] Add public deployment results to README and review architecture.
 
 ## Dec 26 · Test buffer
 - [ ] Repeat burst, saturation, failure, soak, replay and reconciliation tests on deployment.
@@ -42,7 +44,7 @@ Check off verified work as it lands. Keep production evidence separate from loca
 
 ## Runbook for the next thread
 
-Use Docker Compose v2 from the repo root. The user will supply the Azure VM after local Phase 2. No VM has been provisioned or charged by this work. Confirm the spend ceiling against the remaining student credit through Jan 31. Point harshith-aiopen.duckdns.org at the VM and set PUBLIC_HOSTNAME and ALLOWED_ORIGINS in the VM's own ignored .env. Use fresh URL-safe passwords before initializing the volumes. Never copy local credentials or benchmark tokens into Git.
+Use Docker Compose v2 from the repo root. The user will supply the Azure VM after local Phase 3. No VM has been provisioned or charged by this work. Confirm the spend ceiling against the remaining student credit through Jan 31. Point harshith-aiopen.duckdns.org at the VM and set PUBLIC_HOSTNAME and ALLOWED_ORIGINS in the VM's own ignored .env. Use fresh URL-safe passwords before initializing the volumes. Never copy local credentials or benchmark tokens into Git.
 
 On a new Linux VM, from a clean checkout with .env ready, run the following. Keep secrets readable by container UID 10001. Docker Compose file-backed secrets preserve host permissions.
 
@@ -52,6 +54,7 @@ mkdir -p secrets
 docker compose run --rm --no-deps -v "$PWD/secrets:/app/secrets" checks sh -ec 'umask 077; python scripts/gen_keys.py; chown 10001:10001 /app/secrets/*'
 docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait
+docker compose exec -T postgres psql -U inventory -v ON_ERROR_STOP=1 < scripts/festival.sql
 ```
 
 Local verification uses the existing ignored .env and secrets and the default Compose project.
@@ -77,3 +80,7 @@ docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q -e BASE=htt
 Festival setup and rerun instructions are in ARCHITECTURE.md.
 
 Verified synthetic DLQ restore, projection SIGKILL recovery, Helm render and real model response. VM requested.
+
+## Vercel handoff
+
+Project blinkut-aiopen has a protected first build at https://blinkut-aiopen-61oz19c7v-harshitharun09-3202s-projects.vercel.app staged with --prod --skip-domain. It targets https://harshith-aiopen.duckdns.org. No Azure VM yet. After TLS is live, check the Vercel project's production domain, set ALLOWED_ORIGINS to that exact origin and recreate gateway. Promote the staged build via the authenticated CLI from web, or deploy a newer build with NEXT_PUBLIC_API_BASE_URL set explicitly. Verify unauthenticated incognito access on the production alias before sharing it. Keep API credentials off Vercel.

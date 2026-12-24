@@ -1,0 +1,42 @@
+# Blinkut Flash Sale
+
+A festival drop of 50,000 units across 500 Bengaluru stores. Shoppers can browse 20 products, reserve one, pay through a mock provider and watch the order settle.
+
+**Start with the [ten-minute architecture review](ARCHITECTURE.md#ten-minute-review)** for the inventory race, saga, diagram, data model and measurements. The local Docker stack works. Azure deployment and public load results are pending.
+
+## Run locally
+
+Use Docker with Compose v2. Copy [.env.example](.env.example) to `.env` on a fresh checkout. Replace every change-me value and set OPS_API_KEY with independent URL-safe random strings. Keep EVAL_ENABLED=true for the test suite. The webhook value is the competition's public mock fixture. For model summaries, supply LLM_API_KEY and set LLM_BASE_URL and LLM_MODEL to the provider's OpenAI-compatible endpoint and model. Without a provider the incident endpoint returns telemetry.
+
+From the repository root in a POSIX shell, run
+
+```sh
+docker compose build checks
+mkdir -p secrets
+docker compose run --rm --no-deps -v "$PWD/secrets:/app/secrets" checks sh -ec 'umask 077; python scripts/gen_keys.py; chown 10001:10001 /app/secrets/*'
+docker compose up -d --build --wait
+docker compose exec -T postgres psql -U inventory -v ON_ERROR_STOP=1 < scripts/festival.sql
+docker build -t blinkut/web:local web
+docker run --rm -p 127.0.0.1:3000:3000 blinkut/web:local
+```
+
+Open [the store](http://localhost:3000). Allow time for the initial projection. In PowerShell the seed command is `Get-Content scripts/festival.sql | docker compose exec -T postgres psql -U inventory -v ON_ERROR_STOP=1`.
+
+## Walkthrough and test access
+
+1. No shopper password is needed. Buy creates a guest with POST /api/auth/demo-login. For API testing send `{"name":"Reviewer"}` and use the returned token as a bearer token. [OpenAPI](docs/inventory.json) and [event schemas](docs/events.json) are committed.
+2. At BLR-001 search for Soan Papdi. Choose Nearby, find the closest branch and confirm the purchase. The selected store still has to grant the reservation. Payment is simulated.
+3. Open Operations for restock suggestions. An operator can enter the local OPS_API_KEY to ask why checkout errors spiked at a given HH:MM in IST. [Grafana](http://localhost:8088/grafana/) uses admin and the configured GRAFANA_ADMIN_PASSWORD.
+4. Run `docker compose run --rm --no-deps checks pytest scripts/test_flow.py` for the contention, TTL and checkout checks. See [the runbook](todo.md#runbook-for-the-next-thread) for k6 and [recovery](ARCHITECTURE.md#incident-analysis-and-recovery) for the consumer kill and dead-letter drill.
+
+## Status and AI use
+
+Python services, PostgreSQL outboxes, Redpanda consumers, Redis admission, the Next.js storefront, monitoring and Gemini analysis have been exercised locally. Helm has been linted and rendered only. The [delivery checklist](todo.md) separates local results from deployment work.
+
+| Stage | AI assistance | Verification |
+| --- | --- | --- |
+| Foundation and checkout | Coding agents helped scaffold services, implement SQL transitions and the payment saga. | Docker races, duplicate requests, decline and refund tests |
+| Load and recovery | Codex helped optimize batching, build k6 scenarios and test failure recovery. | Stock reconciliation, cache checks and consumer restart |
+| Festival demo | Codex helped build the UI, projections, Helm and incident tools. Gemini summarizes aggregate telemetry on demand. | Browser checkout and injected authentication errors |
+
+AI is outside the stock and payment decision paths. The application uses mock payments and evaluation endpoints for the competition.

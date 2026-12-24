@@ -1,6 +1,6 @@
 # Blinkut Flash Sale
 
-**Phase 2 · local Docker Compose.** Inventory, checkout, catalog, notifications and mock payments run against PostgreSQL 18 and a single Redpanda broker. Deployment and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
+**Phase 3 · local Docker Compose.** Inventory, checkout, catalog, notifications and mock payments run against PostgreSQL 18 and a single Redpanda broker. Deployment and live load measurements are future work. The target is 3,000+ checkout requests/s with zero oversell. There is no measured deployment throughput yet.
 
 ## Ten-minute review
 
@@ -18,6 +18,10 @@ flowchart LR
     G --> Catalog
     G --> Notifier
     G --> Grafana
+    G --> Ops[Incident copilot]
+    Ops --> Prometheus
+    Ops --> Loki
+    Ops -->|aggregates| Gemini
     I --> Redis
     K --> Redis
     K -->|attach| I
@@ -37,7 +41,7 @@ flowchart LR
     R --> Notifier --> Notifications[(Notifier DB)]
 ```
 
-Each service owns one database and role on the same PostgreSQL instance. Redis holds expiring rate budgets and flash queues. API ports stay inside the Compose network. Granian runs one async Python 3.13 process per replica. Each process owns an asyncpg pool. FastAPI exposes OpenAPI, health and readiness endpoints. Structured logs include correlation IDs. RED metrics use route templates on port 9000.
+Each persistent service owns one database and role on the same PostgreSQL instance. Redis holds expiring rate budgets and flash queues. API ports stay inside the Compose network. Granian runs one async Python 3.13 process per replica. Each process owns an asyncpg pool. FastAPI exposes OpenAPI, health and readiness endpoints. Structured logs include correlation IDs. RED metrics use route templates on port 9000.
 
 ### HTTP contract
 
@@ -72,7 +76,7 @@ Reseeding advances the epoch and version, releases active reservations and emits
 
 Caddy binds 127.0.0.1:8088 locally. The production override exposes 80 and 443 with automatic HTTPS for PUBLIC_HOSTNAME and removes database and broker host ports. Set ALLOWED_ORIGINS to the web origin. The gateway overwrites X-Real-IP, filters evaluation routes and never forwards /internal paths.
 
-Generate contracts with `docker compose run --rm --no-deps checks python scripts/export_contracts.py`. GET /docs/{inventory,checkout,payment-mock,catalog,notifier}.json serves individual OpenAPI files. GET /docs/events.json contains topics, keys and 15 envelope schemas. Payment endpoints under /internal are service-only even though documented.
+Generate contracts with `docker compose run --rm --no-deps checks python scripts/export_contracts.py`. GET /docs/{inventory,checkout,payment-mock,catalog,notifier,ops-copilot}.json serves individual OpenAPI files. GET /docs/events.json contains topics, keys and 15 envelope schemas. Payment endpoints under /internal are service-only even though documented.
 
 ## Admission and overload
 
@@ -155,7 +159,7 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 | P1.2 | Built. Durable mock payments, HMAC verification, cancellation and refunds. |
 | P1.3 | Built. Authenticated checkout, order lookup, saga, shared worker lifecycle and local flow tests. |
 | Phase 2 | Built locally. Catalog, replay, notifications, admission, gateway, contracts, dashboard and k6. VM deployment and remote measurements pending. |
-| Phase 3 | Planned. AI operations, replay tooling, chaos, bonus features and demo UI. |
+| Phase 3 | Verified in Docker. AI operations, DLQ, chaos, nearby checkout and restock suggestions. Helm rendered. Vercel staged pending Azure. |
 
 
 ## Change log
@@ -221,3 +225,7 @@ Run scripts/recovery.ps1 locally. SIGKILL of catalog-projector while reseeding a
 ## Helm alternative
 
 Docker Compose is the VM target. deploy/helm renders nine deployments and six internal services. Use a dedicated namespace with the same database migrations, topics, Redis, Redpanda, Prometheus and Loki provisioned externally. Create one <workload>-env Secret per deployment with the corresponding Compose environment and blinkut-keys with the Compose signing files. Set registry, tag and broker, then install the chart. Point an external gateway at the API services using deploy/caddy/Caddyfile routes. Helm lint and template passed locally. No Kubernetes cluster run.
+
+## Web checkout
+
+The Next.js app in web/app talks directly to Caddy. Catalog reads refresh every three seconds while visible. A guest token lives in memory. A purchase keeps its idempotency key across retries in the open dialog, including a lost checkout response. Reloading the tab discards guest identity. Operator credentials are entered separately and never bundled. Docker Chromium verified BLR-001 direct checkout, fallback to BLR-002, search, categories, operations and switching to BLR-500. Both payments reached CONFIRMED. The hosted API has not been tested.
