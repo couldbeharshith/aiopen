@@ -209,3 +209,15 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 Pipe scripts/festival.sql into docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U inventory. New rows and outbox records commit together. Re-running preserves purchases. Docker verified 500 synthetic Bengaluru locations, 20 items and 50,000 units. BLR-001 lacks F06, BLR-002 holds its five extra units.
 
 The catalog projects versioned locations and confirmed quantities keyed by reservation. Retrying a partially projected event is safe. /nearest ranks in-stock branches by great-circle distance from the selected store (about 500 candidates, no routing service). Exclude unknown coordinates. The client reserves at that store using the normal guarded write. A concurrent buyer can still win. /restock-suggestions subtracts availability from one hour of projected demand using the last 15 minutes of confirmations. This is a short-term heuristic.
+
+## Incident analysis and recovery
+
+POST /api/ops/ask with OPS_API_KEY as a bearer token and a JSON question. The most recent HH:MM is IST. Fixed concurrent queries compare two minutes of checkout status increases with the prior two, plus admission, inventory attach, order transitions and up to 200 matching Loki errors. Only the question and aggregates go to Gemini via AsyncOpenAI. IDs stay in the operator response. Missing credentials or provider failure returns telemetry. One operator call at a time, no model dependency in checkout.
+
+Docker incident drill on Dec 24 at 17:55 IST. Two bursts of 12 unauthenticated requests produced 24 Loki 401s and a Prometheus increase estimate of 25.04 vs 0. Gemini identified unauthorized requests and declined to infer a deeper cause. Prometheus extrapolates between scrapes.
+
+Run scripts/recovery.ps1 locally. SIGKILL of catalog-projector while reseeding a test item left the catalog readable at 1. Restart converged to 2. For a failed consumer, run docker compose run --rm --no-deps checks python scripts/dlq.py inventory.catalog.v1 0 0 with the source topic and DLQ partition and offset. After repair, append --replay. Checked a synthetic product reached catalog with its original ID. Replay appends a record, never rewinds offsets. Schema or key mismatch stops replay.
+
+## Helm alternative
+
+Docker Compose is the VM target. deploy/helm renders nine deployments and six internal services. Use a dedicated namespace with the same database migrations, topics, Redis, Redpanda, Prometheus and Loki provisioned externally. Create one <workload>-env Secret per deployment with the corresponding Compose environment and blinkut-keys with the Compose signing files. Set registry, tag and broker, then install the chart. Point an external gateway at the API services using deploy/caddy/Caddyfile routes. Helm lint and template passed locally. No Kubernetes cluster run.

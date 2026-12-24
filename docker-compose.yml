@@ -370,6 +370,21 @@ services:
       DATABASE_URL: postgresql://notifier:${NOTIFIER_DB_PASSWORD}@postgres:5432/notifier
     secrets: [jwks.json]
     healthcheck: *api-health
+  ops-copilot:
+    <<: *python-service
+    image: blinkut/ops-copilot:local
+    build:
+      context: .
+      dockerfile: docker/python.Dockerfile
+      args: {SERVICE: ops-copilot}
+    environment:
+      <<: *python-env
+      OPS_API_KEY: ${OPS_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai/}
+      LLM_MODEL: ${LLM_MODEL:-gemini-3.6-flash}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-85}
+    healthcheck: *api-health
   gateway:
     <<: *defaults
     image: caddy:2.10.2-alpine

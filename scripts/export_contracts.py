@@ -20,15 +20,23 @@ def export():
     from common.webhooks import PaymentEvent
     from inventory.api.main import app as inventory
     from notifier.api.main import app as notifier
+    from ops_copilot.api.main import app as ops
     from payment_mock.api.main import app as payment
 
-    for app in (inventory, checkout, catalog, notifier, payment):
+    for app in (inventory, checkout, catalog, notifier, payment, ops):
         doc = app.openapi()
         components = doc.setdefault("components", {})
         components["securitySchemes"] = {"Bearer": {"type": "http", "scheme": "bearer"}}
         for path, methods in doc["paths"].items():
             if path.startswith(
-                ("/api/cart/", "/api/checkout", "/api/orders/", "/api/notifications", "/internal/")
+                (
+                    "/api/cart/",
+                    "/api/checkout",
+                    "/api/orders/",
+                    "/api/notifications",
+                    "/internal/",
+                    "/api/ops/",
+                )
             ):
                 for operation in methods.values():
                     operation["security"] = [{"Bearer": []}]
@@ -48,6 +56,7 @@ def export():
             checkout: "checkout",
             catalog: "catalog",
             notifier: "notifier",
+            ops: "ops-copilot",
             payment: "payment-mock",
         }[app]
         write(name + ".json", doc)

@@ -52,3 +52,5 @@ Read this file and ARCHITECTURE.md first, then inspect Git history and status ex
 - P2.6. Read todo.md for Docker checks and VM rollout. Local throughputs are diagnostic only. Run fault tests separately from expiry because they recreate inventory-api. Azure and the full festival remain pending.
 
 Phase 3. Use scripts/festival.sql on inventory once migrations and catalog-projector are running. Re-run catalog.replay on upgrades for historical store locations.
+
+Phase 3 backend. Ops endpoint uses an operator bearer token. Keep the CLI inside Docker. Vercel CLI login verified through its Windows Data folder. Recheck Azure access before rollout.

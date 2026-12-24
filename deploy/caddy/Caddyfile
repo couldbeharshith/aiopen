@@ -28,6 +28,7 @@
 			}
 			lb_policy round_robin
 		}
+		reverse_proxy /api/ops/ask ops-copilot:8000
 		reverse_proxy /api/notifications notifier:8000
 		@inventory path /api/cart/reserve /api/eval/* /api/auth/demo-login
 		reverse_proxy @inventory {

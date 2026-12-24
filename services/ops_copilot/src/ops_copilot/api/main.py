@@ -1,7 +1,156 @@
-from common.app import create_app
+"""Bounded read-only incident analysis. No model-generated queries or raw logs."""
+
+import asyncio
+import json
+import os
+import re
+import secrets
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+import httpx
+from fastapi import Header, HTTPException
+from openai import AsyncOpenAI, OpenAIError
+from pydantic import BaseModel, Field
+
+from common.app import create_app, create_router
 from common.server import serve
 
-app = create_app("ops-copilot", title="Ops_Copilot")
+IST = timezone(timedelta(hours=5, minutes=30))
+router = create_router()
+busy = asyncio.Lock()
+CHECKOUT = 'http_requests_total{route="/api/checkout"}'
+QUERIES = {
+    "http_status": f"sum by(status)(increase({CHECKOUT}[2m]))",
+    "previous_http_status": f"sum by(status)(increase({CHECKOUT}[2m] offset 2m))",
+    "admission": "sum by(service,reason)(increase(admission_rejections_total[2m]))",
+    "orders": "sum by(status)(increase(order_transitions_total[2m]))",
+    "inventory_attach": 'sum by(status)(increase(http_requests_total{route=~".*attach.*"}[2m]))',
+}
+
+
+class Incident(BaseModel):
+    question: str = Field(min_length=3, max_length=240)
+
+
+def window_end(question: str, now: datetime) -> datetime:
+    match = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", question)
+    if not match:
+        return now
+    minute = now.replace(hour=int(match[1]), minute=int(match[2]), second=0, microsecond=0)
+    if minute > now:
+        minute -= timedelta(days=1)
+    return min(now, minute + timedelta(minutes=1))
+
+
+async def metrics(http, query, end):
+    response = await http.get(
+        "http://prometheus:9090/api/v1/query", params={"query": query, "time": end.timestamp()}
+    )
+    return {
+        "/".join(row["metric"].values()): round(float(row["value"][1]), 2)
+        for row in response.raise_for_status().json()["data"]["result"]
+    }
+
+
+async def logs(http, end):
+    response = await http.get(
+        "http://loki:3100/loki/api/v1/query_range",
+        params={
+            "query": '{service="checkout"} |= "checkout" | json | status >= 400 | __error__=""',
+            "start": int(end.timestamp() - 120) * 10**9,
+            "end": int(end.timestamp() * 10**9),
+            "limit": 200,
+        },
+    )
+    counts = Counter()
+    examples = []
+    for stream in response.raise_for_status().json()["data"]["result"]:
+        for _, line in stream["values"]:
+            item = json.loads(line)
+            if item.get("route") == "/api/checkout":
+                counts[str(int(item["status"]))] += 1
+                if len(examples) < 3:
+                    examples.append(item.get("correlation_id"))
+    return {"sampled_errors": dict(counts), "correlation_ids": examples}
+
+
+async def investigate(end):
+    async with httpx.AsyncClient(timeout=4, trust_env=False) as http:
+        results = await asyncio.gather(
+            *(metrics(http, q, end) for q in QUERIES.values()),
+            logs(http, end),
+            return_exceptions=True,
+        )
+    return {
+        key: "unavailable" if isinstance(value, Exception) else value
+        for key, value in zip([*QUERIES, "logs"], results, strict=True)
+    }
+
+
+@router.post("/api/ops/ask")
+async def ask(body: Incident, authorization: str = Header("")) -> dict:
+    token = os.getenv("OPS_API_KEY")
+    if not token or not secrets.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
+        raise HTTPException(401, "Operator token required")
+    if busy.locked():
+        raise HTTPException(429, "Analysis in progress", headers={"Retry-After": "5"})
+    async with busy:
+        end = window_end(body.question, datetime.now(IST))
+        evidence = await investigate(end)
+        sample = evidence["logs"]
+        errors = sample.get("sampled_errors", {}) if isinstance(sample, dict) else {}
+        report = {
+            "end_ist": end.isoformat(),
+            "window_seconds": 120,
+            "evidence": evidence,
+            "source": "telemetry",
+            "answer": f"Sampled checkout errors by status: {errors}. "
+            "Compare HTTP estimates with the previous window before attributing a spike.",
+        }
+        key = os.getenv("LLM_API_KEY")
+        if not key or (
+            not errors
+            and not any(
+                isinstance(v, dict) and v
+                for v in (evidence["http_status"], evidence["previous_http_status"])
+            )
+        ):
+            return report
+        safe = {**evidence, "logs": errors}
+        try:
+            async with AsyncOpenAI(
+                api_key=key,
+                base_url=os.environ["LLM_BASE_URL"],
+                timeout=float(os.getenv("LLM_TIMEOUT_S", "20")),
+                max_retries=0,
+            ) as client:
+                result = await client.chat.completions.create(
+                    model=os.environ["LLM_MODEL"],
+                    reasoning_effort="low",
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "Diagnose in 100 words. Compare estimated 2m HTTP "
+                            "counts to prior 2m. Loki sampled, capped at 200. "
+                            "Empty may mean missing. Separate 401, 409, 429 "
+                            "and server faults. Cite counts, uncertainty and one next check. "
+                            "Do not invent a spike or infer a root cause without evidence.",
+                        },
+                        {
+                            "role": "user",
+                            "content": json.dumps({"question": body.question, "data": safe}),
+                        },
+                    ],
+                )
+                if result.choices and (answer := result.choices[0].message.content):
+                    report.update(source="model", answer=answer)
+        except OpenAIError:
+            pass
+        return report
+
+
+app = create_app("ops-copilot", [router], title="Incident copilot")
 
 
 def run() -> None:

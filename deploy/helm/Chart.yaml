@@ -1,0 +1,4 @@
+apiVersion: v2
+name: blinkut
+description: Blinkut APIs and workers for a dedicated namespace
+version: 0.1.0

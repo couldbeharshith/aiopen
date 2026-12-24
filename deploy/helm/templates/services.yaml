@@ -1,0 +1,58 @@
+{{- range $name, $svc := .Values.services }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: {{ default 1 $svc.replicas }}
+  selector:
+    matchLabels: {app: {{ $name }}}
+  template:
+    metadata:
+      labels: {app: {{ $name }}}
+    spec:
+      securityContext: {runAsNonRoot: true, fsGroup: 10001}
+      containers:
+        - name: {{ $name }}
+          image: "{{ $.Values.registry }}/{{ $svc.image }}:{{ $.Values.tag }}"
+          {{- if $svc.worker }}
+          args: [{{ $name }}]
+          {{- end }}
+          envFrom:
+            - secretRef: {name: {{ $name }}-env}
+          env:
+            - {name: KAFKA_BOOTSTRAP_SERVERS, value: {{ $.Values.broker | quote }}}
+          ports:
+            - {name: metrics, containerPort: 9000}
+            {{- if not $svc.worker }}
+            - {name: http, containerPort: 8000}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: {{ ternary "/metrics" "/readyz" (default false $svc.worker) }}
+              port: {{ ternary "metrics" "http" (default false $svc.worker) }}
+          {{- if $svc.keys }}
+          volumeMounts:
+            - {name: keys, mountPath: /run/secrets, readOnly: true}
+      volumes:
+        - name: keys
+          secret:
+            secretName: blinkut-keys
+            items:
+              {{- range $svc.keys }}
+              - {key: {{ . }}, path: {{ . }}}
+              {{- end }}
+          {{- end }}
+{{- if not $svc.worker }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector: {app: {{ $name }}}
+  ports:
+    - {name: http, port: 8000, targetPort: http}
+{{- end }}
+{{- end }}
