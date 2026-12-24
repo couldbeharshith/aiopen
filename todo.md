@@ -126,3 +126,7 @@ sudo docker run --rm --network blinkut_default --add-host harshith-aiopen.duckdn
 ```
 
 Public rerun bench-1798137836983 on 0d50119 matched 50,000 reservations, captures and orders across 10,000 SKUs. Zero remaining holds or oversell. Overload run bench-1798137794049 matched 1,233 and released all 4,767 other units. Repeat the public comparison from a stable separate load host before drawing conclusions about the regression.
+
+### Dec 25 · four checkout replicas
+
+Use the colocated command above with VUS=64. Baseline bench-1798139287890, four replicas bench-1798139331130, saga bench-1798139559814, final bench-1798139729782 and repeat bench-1798139887431 all confirmed 6,000. For bench-1798139772349 use N=12000 RATE=300. For bench-1798139831381 use MODE=festival STORES=100 N=10000 with no RATE. Reconciliation matched 12,000 and 9,996 orders respectively. Do not run load tests concurrently.

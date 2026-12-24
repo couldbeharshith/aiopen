@@ -31,7 +31,9 @@ async def run_worker(
     if settings.metrics_port:
         start_metrics_server(settings.metrics_port)
     bootstrap = settings.kafka_bootstrap_servers
-    db = await Database.open(settings, application_name=application, acquire_timeout_s=30.0)
+    db = await Database.open(
+        settings, application_name=application, acquire_timeout_s=30.0, stateless=True
+    )
     producer = AIOProducer(bootstrap, client_id=application)
     consumer = create_consumer(bootstrap, group_id=group, client_id=application)
     runner = ConsumerRunner(

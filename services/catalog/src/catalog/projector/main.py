@@ -56,19 +56,14 @@ async def project(db: Database, envelope):
                 envelope.aggregate_version,
             )
         elif isinstance(data, InventoryEventData):
-            if isinstance(data, ReservationConfirmed):
-                await conn.execute(
-                    """INSERT INTO sales VALUES ($1,$2,$3,$4,$5)
-                     ON CONFLICT DO NOTHING""",
-                    data.reservation_id,
-                    data.store_id,
-                    data.product_id,
-                    data.qty,
-                    envelope.time,
-                )
+            sale = data if isinstance(data, ReservationConfirmed) else None
             # Reseed releases and stock.adjusted may share the same version.
             await conn.execute(
-                """INSERT INTO stock VALUES ($1,$2,$3,$4,coalesce($5,false))
+                """WITH sold AS (
+                     INSERT INTO sales SELECT $6,$1,$2,$7,$8 WHERE $6::uuid IS NOT NULL
+                     ON CONFLICT DO NOTHING
+                   )
+                   INSERT INTO stock VALUES ($1,$2,$3,$4,coalesce($5,false))
                    ON CONFLICT(store_id,product_id) DO UPDATE SET
                      available=excluded.available,version=excluded.version,
                      is_flash=coalesce($5,stock.is_flash)
@@ -80,6 +75,9 @@ async def project(db: Database, envelope):
                 data.stock.available,
                 data.stock.version,
                 data.is_flash if isinstance(data, StockAdjusted) else None,
+                sale.reservation_id if sale else None,
+                sale.qty if sale else None,
+                envelope.time,
             )
 
 
@@ -87,7 +85,9 @@ async def main():
     settings = WorkerSettings()  # pyright: ignore[reportCallIssue]
     configure_logging("catalog-projector", settings.log_level)
     start_metrics_server(settings.metrics_port)
-    db = await Database.open(settings, application_name="catalog-projector", acquire_timeout_s=30)
+    db = await Database.open(
+        settings, application_name="catalog-projector", acquire_timeout_s=30, stateless=True
+    )
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)

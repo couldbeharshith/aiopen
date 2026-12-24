@@ -3,7 +3,6 @@ from prometheus_client import Counter
 
 from common import events
 from common.db import Connection, Database
-from common.inbox import Inbox
 from common.kafka.consumer import ConsumedEvent, Subscription
 from common.outbox import OutboxWriter
 from common.problems import ProblemError
@@ -19,8 +18,7 @@ ORDER_EVENTS = {
 }
 
 
-async def emit(conn: Connection, order: Record, reason: str | None = None):
-    status = order["status"]
+def transition_events(order: Record, status: str, reason: str | None):
     sku = {
         "store_id": order["store_id"],
         "product_id": order["product_id"],
@@ -43,47 +41,66 @@ async def emit(conn: Connection, order: Record, reason: str | None = None):
         messages.append(events.ConfirmReservation(**sku))
     elif status in ("FAILED", "EXPIRED"):
         messages.append(events.ReleaseReservation(**sku, reason=reason or status))
-    for message in messages:
-        await OutboxWriter.add(
-            conn,
-            events.make_envelope(
-                message,
-                source="checkout",
-                correlation_id=order["correlation_id"],
-                aggregate_version=order["version"],
-            ),
+    return [
+        events.make_envelope(
+            message,
+            source="checkout",
+            correlation_id=order["correlation_id"],
+            aggregate_version=order["version"] + 1,
         )
+        for message in messages
+    ]
 
 
 async def transition(conn: Connection, order: Record, status: str, reason: str | None = None):
     # All inputs serialize on this order. Changing version invalidates in-flight HTTP actions.
     action = "cancel" if status in ("FAILED", "EXPIRED") else None
-    updated = await conn.fetchrow(
-        """UPDATE orders SET status=$2, version=version+1, action=$3,
-           run_at=CASE WHEN $3::text IS NULL THEN NULL ELSE now() END
-           WHERE id=$1 AND version=$4 RETURNING *""",
+    primary, *extra = transition_events(order, status, reason)
+    updated = await conn.fetchval(
+        """WITH changed AS (
+             UPDATE orders SET status=$2, version=version+1, action=$3,
+               run_at=CASE WHEN $3::text IS NULL THEN NULL ELSE now() END
+             WHERE id=$1 AND version=$4 RETURNING id
+           )
+           INSERT INTO outbox(topic,key,event_type,payload,headers)
+           SELECT $5,$6,$7,$8,$9 FROM changed RETURNING id""",
         order["id"],
         status,
         action,
         order["version"],
+        primary.topic,
+        primary.partition_key,
+        primary.type,
+        primary.to_bytes(),
+        primary.kafka_headers(),
     )
-    if updated:
+    if updated is not None:
         transitions.labels(status).inc()
-        await emit(conn, updated, reason)
+        for message in extra:
+            await OutboxWriter.add(conn, message)
 
 
 async def payment_received(db: Database, event: PaymentEvent):
     async with db.transaction() as conn:
         order = await conn.fetchrow(
-            """SELECT *, deadline<=clock_timestamp() AS overdue FROM orders
-               WHERE id=$1 FOR UPDATE""",
+            """WITH locked AS (
+                 SELECT * FROM orders WHERE id=$1 FOR UPDATE
+               ), claimed AS (
+                 INSERT INTO inbox(consumer,event_id)
+                 SELECT 'payments',$2 FROM locked WHERE amount_paise=$3
+                 ON CONFLICT DO NOTHING RETURNING event_id
+               )
+               SELECT locked.*, deadline<=clock_timestamp() AS overdue,
+                      EXISTS(SELECT FROM claimed) AS claimed FROM locked""",
             event.order_id,
+            event.event_id,
+            event.amount_paise,
         )
         if not order:
             raise ProblemError(404, "NOT_FOUND", "Unknown order.")
         if event.amount_paise != order["amount_paise"]:
             raise ProblemError(409, "AMOUNT_MISMATCH", "Incorrect payment amount.")
-        if not await Inbox.claim(conn, "payments", event.event_id):
+        if not order["claimed"]:
             return
         if order["status"] == "PENDING_PAYMENT":
             if order["overdue"]:
@@ -102,12 +119,17 @@ def inventory_subscription(db: Database) -> Subscription:
     async def receive(event: ConsumedEvent):
         data = event.envelope.data
         async with db.transaction() as conn:
-            if not await Inbox.claim(conn, GROUP, event.envelope.id):
-                return
             order = await conn.fetchrow(
-                "SELECT * FROM orders WHERE id=$1 AND reservation_id=$2 FOR UPDATE",
+                """WITH claimed AS (
+                     INSERT INTO inbox(consumer,event_id) VALUES ($3,$4)
+                     ON CONFLICT DO NOTHING RETURNING event_id
+                   )
+                   SELECT * FROM orders WHERE id=$1 AND reservation_id=$2
+                     AND EXISTS(SELECT FROM claimed) FOR UPDATE""",
                 data.order_id,
                 data.reservation_id,
+                GROUP,
+                event.envelope.id,
             )
             if not order or order["status"] not in ("PENDING_PAYMENT", "CONFIRMING"):
                 return

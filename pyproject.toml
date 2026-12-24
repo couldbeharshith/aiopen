@@ -29,6 +29,7 @@ dev = [
 package = false
 
 [tool.uv.workspace]
+exclude = ["services/attach"]
 members = ["libs/*", "services/*"]
 
 [tool.uv.sources]

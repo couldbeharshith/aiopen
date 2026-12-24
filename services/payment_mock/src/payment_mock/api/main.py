@@ -188,7 +188,7 @@ async def dispatch(db, settings):
 async def lifespan(app: FastAPI):
     settings = Settings()  # pyright: ignore[reportCallIssue]
     install_auth(app, service_verifier=load_service_token_verifier(settings, "payment-mock"))
-    db = await Database.open(settings, application_name="payment-mock")
+    db = await Database.open(settings, application_name="payment-mock", stateless=True)
     app.state.db = db
     app.state.settings_payment = settings
     readiness(app).add("postgres", db.ping)

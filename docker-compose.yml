@@ -333,7 +333,7 @@ services:
     secrets: [jwks.json, service-checkout.pem]
     healthcheck: *api-health
     deploy:
-      replicas: 2
+      replicas: 4
 
   checkout-worker:
     <<: *python-service
@@ -343,6 +343,7 @@ services:
     environment:
       <<: *python-env
       DATABASE_URL: postgresql://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/checkout
+      DB_POOL_MAX_SIZE: ${CHECKOUT_WORKER_DB_POOL_MAX_SIZE:-12}
       PAYMENT_MOCK_URL: ${PAYMENT_MOCK_URL:-http://payment-mock:8000}
       PAYMENT_INTENT_TIMEOUT_MS: ${PAYMENT_INTENT_TIMEOUT_MS:-300}
       SAGA_RUNNER_INTERVAL_MS: ${SAGA_RUNNER_INTERVAL_MS:-200}
@@ -361,6 +362,7 @@ services:
     environment: &catalog-env
       <<: *python-env
       DATABASE_URL: postgresql://catalog:${CATALOG_DB_PASSWORD}@postgres:5432/catalog
+      DB_POOL_MAX_SIZE: ${CATALOG_DB_POOL_MAX_SIZE:-10}
       L1_TTL_MS: ${L1_TTL_MS:-1000}
     healthcheck: *api-health
     deploy:

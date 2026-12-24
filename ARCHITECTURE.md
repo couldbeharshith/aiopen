@@ -263,7 +263,7 @@ A separate Docker Desktop client microbenchmark sent 8,000 signed 180-byte posts
 
 Checkout calls the private Go inventory endpoint in [services/attach](services/attach/main.go). It verifies the checkout Ed25519 token, caches only the last verified token through its expiry plus configured skew, and bounds database concurrency to 16. The existing inventory.attach_reservation function still owns the atomic transition and owner check. The Python endpoint remains available for comparison and rollback. Both use the same hold window. Prometheus scrapes the Go request count, overload and server failures, and cumulative duration on port 9000.
 
-The Python checkout worker groups up to 64 intent creations in a single authenticated request. PostgreSQL inserts missing intents together and rechecks amounts on conflicts. Only matching acknowledgements can clear pending work. Signed callbacks and cancellations remain per order. Stateless API pools omit asyncpg's session reset query. This is safe only while handlers avoid session settings, session locks and LISTEN. Worker pools keep the normal reset.
+The Python checkout worker groups up to 64 intent creations in a single authenticated request. PostgreSQL inserts missing intents together and rechecks amounts on conflicts. Only matching acknowledgements can clear pending work. Signed callbacks and cancellations remain per order. Stateless API pools omit asyncpg's session reset query. This is safe only while handlers avoid session settings, session locks and LISTEN. The follow-up below extends this to stateless workers.
 
 Same VM, same checkout-only k6 scenario as above, 6,000 pre-reserved orders and 64 VUs. Each row includes previous changes.
 
@@ -279,3 +279,20 @@ Each run confirmed 6,000 with zero errors, shedding or oversell. In the last run
 A separate two-second test targeting 3,000/s exhausted 128 k6 VUs. k6 reported 4,704 dropped iterations and 1,297 attempted requests. The API shed 64 and accepted 1,233, all of which confirmed. The generator failed its arrival threshold. The first inventory audit after the ordinary TTL found 33 attached holds still pending. An attach can commit before checkout gets a database connection to create the order. A retry uses the same order ID. Without a retry the extended hold must expire. No order was paid twice.
 
 The post-expiry audit found 4,767 available, zero held and 1,233 confirmed. All captured amounts matched. The public 128-VU festival rerun on this build accepted and confirmed 50,000 at 77.0 purchases/s with p95 checkout 1,279 ms and catalog 1,370 ms. This is slower than the earlier 213.32 accepted/s with 2,983 shed. The cause is unresolved. The two WAN runs did not control network conditions or request arrival rate. A checkout-only improvement does not establish an end-to-end throughput improvement.
+
+## Checkout concurrency · Dec 25 IST
+
+On the same OCI VM, Caddy served TLS and k6 shared the host. Each short run timed 6,000 pre-reserved orders at 64 VUs and then waited for settlement.
+
+| Build | Accepted/s | p95 | CPU seconds with setup and drain |
+| --- | ---: | ---: | ---: |
+| Fresh baseline, two checkout replicas | 829 | 162 ms | 131 |
+| Four replicas | 964 | 146 ms | 137 |
+| Combined saga queries | 1,036 | 118 ms | 133 |
+| Worker pool and projection changes | 1,005 | 165 ms | 127 |
+
+The last configuration traded some burst latency for lower measured CPU. These are single runs. All accepted and confirmed 6,000 with zero oversell or shedding. At 300/s over 40 seconds all 12,000 confirmed after drain, with 62 ms checkout p95. The burst rate measures order creation only. At the first sample with all 6,000 accepted in the last burst, 1,458 were confirmed.
+
+Checkout claims the event and locks the order in one statement. A version-guarded update feeds its primary outbox insert. Failed and expired orders also enqueue release in the same transaction. Catalog writes the sale and versioned stock together. Only the dedicated relay connection holds a session advisory lock. Stateless worker connections skip the extra reset query. Four checkout API processes share the VM with the other services. Checkout workers cap their pools at 12 and the three catalog processes at 10 each to keep headroom below 300 PostgreSQL connections.
+
+A repeat of the final build reached 1,010 accepted/s with p95 126 ms, 129 container CPU seconds and all 6,000 confirmed. A separate colocated festival run used 100 stores, 20 products, five units each and 64 VUs. It accepted 9,996 purchases at 383.3/s, shed four and had no unexpected errors. Checkout p95 was 190 ms and catalog p95 was 30 ms. After settlement, all captures and reservations matched, catalog contained 9,996 sales and four units remained available. This smaller local-network workload cannot establish a speedup over the 500-store WAN test.

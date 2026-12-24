@@ -20,7 +20,7 @@ class Settings(AuthSettings, DatabaseSettings, KafkaSettings):
 async def lifespan(app: FastAPI):
     settings = Settings()  # pyright: ignore[reportCallIssue]
     install_auth(app, access_verifier=load_access_token_verifier(settings))
-    db = await Database.open(settings, application_name="notifier")
+    db = await Database.open(settings, application_name="notifier", stateless=True)
     app.state.db = db
     readiness(app).add("postgres", db.ping)
 
