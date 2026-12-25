@@ -58,3 +58,5 @@ Python services, PostgreSQL outboxes, Redpanda consumers, Redis admission, the N
 | Festival demo | Codex helped build the UI, projections, Helm and incident tools. Gemini summarizes aggregate telemetry on demand. | Browser checkout and injected authentication errors |
 
 AI is outside the stock and payment decision paths. The application uses mock payments and evaluation endpoints for the competition.
+
+**Go checkout update, Dec 25.** Public HTTPS k6 with pre-reserved stock reached 2,672 accepted/s over 4,500 orders and 2,410/s over 12,000. Both reconciled with zero oversell. The 3,000/s arrival test missed its threshold. [Method and run IDs](ARCHITECTURE.md#go-checkout-admission-on-oci).

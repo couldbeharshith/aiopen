@@ -38,6 +38,12 @@
 			}
 			lb_policy round_robin
 		}
+		@authenticatedCheckout {
+			method POST
+			path /api/checkout
+			header Authorization *
+		}
+		reverse_proxy @authenticatedCheckout checkout-ingress:8000
 		@checkout path /api/checkout /api/orders/* /api/payments/webhook
 		reverse_proxy @checkout {
 			dynamic a checkout-api 8000 {

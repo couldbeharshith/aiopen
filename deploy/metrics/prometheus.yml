@@ -4,7 +4,7 @@ global:
 scrape_configs:
   - job_name: blinkut
     dns_sd_configs:
-      - names: [inventory-api, inventory-attach, inventory-worker, checkout-api, checkout-worker,
+      - names: [inventory-api, inventory-attach, checkout-ingress, inventory-worker, checkout-api, checkout-worker,
                 payment-mock, catalog-api, catalog-projector, notifier, ops-copilot]
         type: A
         port: 9000

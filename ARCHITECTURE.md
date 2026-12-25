@@ -331,3 +331,19 @@ A second AMD VM with four logical CPUs and 10 GB RAM ran Docker k6 1.3.0 against
 | 256 VUs, 3,000/s for 2 s | 1,024 | 329 ms | 2,359 | 2,239 | 120 | 3,645 |
 
 Both paced tests failed the no-drop threshold. k6 reports dropped iterations separately from the script's capped attempt counter. No unexpected errors or oversell were observed. Moving the generator improved the short burst versus 1,053/s colocated. The high-rate run exhausted its virtual users, so it cannot establish performance at 3,000 delivered requests/s.
+
+## Go checkout admission on OCI
+
+Caddy forwards authenticated POST /api/checkout to checkout-ingress. This Go process uses only the checkout database, the existing Redis admission policy and an authenticated HTTP call to inventory-attach. The image contains both roles. Python still runs the payment and settlement saga. To revert, remove the authenticated checkout matcher and its proxy, then recreate the gateway.
+
+Verified JWTs use a bounded 4096-slot digest cache checked against expiry. Four queues by buyer serialize key binding and four by order group inserts. Each drains up to 64 ready statements without a timer. pgx commits each batch before releasing responses. A failed batch can return 503 to multiple callers. Retry with the original key. Inventory attachment remains parallel because one queue there reduced 48-client throughput from 2,432/s to 2,113/s. An interrupted request after attachment can retry the same deterministic order ID or expire. Orders and outbox rows commit together.
+
+External Docker k6 against public HTTPS from a second VM, MODE=checkout, pre-reserved single SKU. Workers remained active. CPU shares favor PostgreSQL, Redis, gateway and the two Go roles under contention. The original 6,000-order Python run at 64 VUs accepted 1,215/s. Initial Go at the same size accepted 2,148/s. Final observations follow.
+
+| Bench ID | N | VUs | Accepted/s | p95 ms | Confirmed after drain |
+|---|---:|---:|---:|---:|---:|
+| 1798200936033 | 4500 | 56 | 2672 | 28.6 | 4500 |
+| 1798200949413 | 12000 | 64 | 2410 | 40.1 | 12000 |
+| 1798200974400 (RATE=3000) | 9000 | 96 | 2551 | 43.6 | 7725 |
+
+The first two runs reconciled every order, capture and reservation with zero oversell. The fixed-rate run failed its thresholds. k6 reported 1,276 dropped iterations and sent 7,725 successful requests. All 1,275 unused holds expired. Audit matched 7,725 captures. A repeat at 128 VUs (1798201066912, N=15000) accepted 12,495 at 2,483/s with 61.8 ms p95 and 2,506 dropped iterations. These short admission measurements exclude reservation setup and settlement drain.

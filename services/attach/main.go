@@ -17,6 +17,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -34,7 +35,7 @@ type server struct {
 	cached  atomic.Pointer[authorization]
 }
 
-func checkoutKey() ed25519.PublicKey {
+func publicKey(kid string) ed25519.PublicKey {
 	var doc struct {
 		Keys []struct{ Kid, Kty, Crv, Alg, X string }
 	}
@@ -43,7 +44,7 @@ func checkoutKey() ed25519.PublicKey {
 		panic("cannot read JWKS")
 	}
 	for _, k := range doc.Keys {
-		if k.Kid == "checkout" && k.Kty == "OKP" && k.Crv == "Ed25519" && (k.Alg == "" || k.Alg == "EdDSA") {
+		if k.Kid == kid && k.Kty == "OKP" && k.Crv == "Ed25519" && (k.Alg == "" || k.Alg == "EdDSA") {
 			key, err := base64.RawURLEncoding.DecodeString(k.X)
 			if err == nil && len(key) == ed25519.PublicKeySize {
 				return ed25519.PublicKey(key)
@@ -79,11 +80,12 @@ FROM inventory.attach_reservation($1,$2,$3,make_interval(secs => $4)) r`
 
 type metrics struct {
 	requests, failures, nanos atomic.Uint64
+	prefix                    string
 }
 
 func (m *metrics) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	fmt.Fprintf(w, "inventory_attach_requests_total %d\ninventory_attach_failures_total %d\ninventory_attach_duration_seconds_sum %f\n",
+	fmt.Fprintf(w, "%s_requests_total %d\n%[1]s_failures_total %[3]d\n%[1]s_duration_seconds_sum %[4]f\n", m.prefix,
 		m.requests.Load(), m.failures.Load(), float64(m.nanos.Load())/1e9)
 }
 
@@ -171,16 +173,28 @@ func main() {
 	if err != nil {
 		panic("invalid database config")
 	}
+	checkoutMode := os.Getenv("ROLE") == "checkout"
 	cfg.MaxConns = 16
 	cfg.ConnConfig.RuntimeParams["application_name"] = "inventory-attach"
+	if checkoutMode {
+		cfg.MaxConns = 32
+		cfg.ConnConfig.RuntimeParams["application_name"] = "checkout-ingress"
+	}
 	db, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		panic("database pool unavailable")
 	}
 	defer db.Close()
-	s := server{db: db, key: checkoutKey(), hold: seconds("PAYMENT_WINDOW_S") + seconds("RESERVATION_GRACE_S"), skew: time.Duration(seconds("JWT_LEEWAY_S")) * time.Second}
+	s := server{key: publicKey("checkout"), hold: seconds("PAYMENT_WINDOW_S") + seconds("RESERVATION_GRACE_S"), skew: time.Duration(seconds("JWT_LEEWAY_S")) * time.Second}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /internal/reservations/{id}/attach", s.attach)
+	s.metrics.prefix = "inventory_attach"
+	if checkoutMode {
+		mux.HandleFunc("POST /api/checkout", newCheckout(db, &s.metrics))
+		s.metrics.prefix = "checkout_ingress"
+	} else {
+		s.db = db
+		mux.HandleFunc("POST /internal/reservations/{id}/attach", s.attach)
+	}
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if db.Ping(r.Context()) != nil {
 			w.WriteHeader(503)

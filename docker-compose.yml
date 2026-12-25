@@ -85,6 +85,7 @@ services:
     environment:
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:?set WEBHOOK_SECRET}
   postgres:
+    cpu_shares: 8192
     <<: *defaults
     image: postgres:18.7
     command:
@@ -116,6 +117,7 @@ services:
       start_period: 30s
 
   redis:
+    cpu_shares: 8192
     <<: *defaults
     image: redis:8.12.2-alpine
     command:
@@ -222,7 +224,28 @@ services:
       postgres:
         condition: service_healthy
 
+  checkout-ingress:
+    cpu_shares: 8192
+    <<: *defaults
+    image: blinkut/attach:local
+    environment:
+      <<: *limits
+      ROLE: checkout
+      DATABASE_URL: postgresql://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/checkout
+      INVENTORY_INTERNAL_URL: ${INVENTORY_INTERNAL_URL:-http://inventory-attach:8000}
+      INVENTORY_ATTACH_TIMEOUT_MS: ${INVENTORY_ATTACH_TIMEOUT_MS:-800}
+      RESERVATION_GRACE_S: ${RESERVATION_GRACE_S:-60}
+      PAYMENT_WINDOW_S: ${PAYMENT_WINDOW_S:-600}
+      JWT_LEEWAY_S: ${JWT_LEEWAY_S:-30}
+    secrets: [jwks.json, service-checkout.pem]
+    healthcheck:
+      test: [CMD, /attach, health]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
   inventory-attach:
+    cpu_shares: 8192
     image: blinkut/attach:local
     build: ./services/attach
     restart: unless-stopped
@@ -333,7 +356,7 @@ services:
     secrets: [jwks.json, service-checkout.pem]
     healthcheck: *api-health
     deploy:
-      replicas: 4
+      replicas: 2
 
   checkout-worker:
     <<: *python-service
@@ -404,6 +427,7 @@ services:
       LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-85}
     healthcheck: *api-health
   gateway:
+    cpu_shares: 8192
     <<: *defaults
     image: caddy:2.10.2-alpine
     ports: ["127.0.0.1:8088:80"]
