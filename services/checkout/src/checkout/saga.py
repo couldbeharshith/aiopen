@@ -119,9 +119,14 @@ async def settle_captures(db: Database, batch: list[PaymentEvent]) -> None:
 
 async def publish_batch(conn: Connection, rows: list[Record], status: str):
     commands = [transition_events(row, status, None, row["version"])[0] for row in rows]
-    await conn.executemany(
-        "INSERT INTO outbox(topic,key,event_type,payload,headers) VALUES ($1,$2,$3,$4,$5)",
-        [(c.topic, c.partition_key, c.type, c.to_bytes(), c.kafka_headers()) for c in commands],
+    await conn.execute(
+        """INSERT INTO outbox(topic,key,event_type,payload,headers)
+           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::jsonb[], $5::jsonb[])""",
+        [c.topic for c in commands],
+        [c.partition_key for c in commands],
+        [c.type for c in commands],
+        [c.to_bytes() for c in commands],
+        [c.kafka_headers() for c in commands],
     )
 
 

@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -36,6 +41,7 @@ func TestServiceToken(t *testing.T) {
 		}
 	}
 }
+
 func TestCheckoutCaller(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -56,5 +62,33 @@ func TestCheckoutCaller(t *testing.T) {
 		if aud != "blinkut-api" && err == nil {
 			t.Fatal("wrong audience accepted")
 		}
+	}
+}
+
+func TestBatchRetryPreservesBindingsAndOrder(t *testing.T) {
+	bodies := make(chan []byte, 2)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies <- body
+		if len(bodies) == 1 {
+			w.WriteHeader(503)
+			return
+		}
+		json.NewEncoder(w).Encode([]result{{Status: 409}, {Status: 200, details: details{Qty: 3}}})
+	}))
+	defer provider.Close()
+	t.Setenv("INVENTORY_INTERNAL_URL", provider.URL)
+	c := checkout{http: provider.Client(), serviceToken: "test", refresh: time.Now().Add(time.Minute)}
+	first, second := make(chan result, 1), make(chan result, 1)
+	q := make(chan request, 2)
+	q <- request{attachment{Correlation: "first"}, first}
+	q <- request{attachment{Correlation: "second"}, second}
+	close(q)
+	c.group(q)
+	if len(bodies) != 2 || !bytes.Equal(<-bodies, <-bodies) {
+		t.Fatal("retry changed the batch")
+	}
+	if (<-first).Status != 409 || (<-second).Qty != 3 {
+		t.Fatal("result mapped to wrong request")
 	}
 }

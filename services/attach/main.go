@@ -193,6 +193,7 @@ func main() {
 		s.metrics.prefix = "checkout_ingress"
 	} else {
 		s.db = db
+		mux.HandleFunc("POST /internal/reservations/attach", s.attachMany)
 		mux.HandleFunc("POST /internal/reservations/{id}/attach", s.attach)
 	}
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {

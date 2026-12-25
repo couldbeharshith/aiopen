@@ -24,8 +24,8 @@ async def client():
         yield http
 
 
-async def seed(client, stock=1, users=1):
-    sku = {"store_id": "flow", "product_id": uuid4().hex}
+async def seed(client, stock=1, users=1, store="flow"):
+    sku = {"store_id": store, "product_id": uuid4().hex}
     response = await client.post(
         f"{INVENTORY}/eval/setup", json={**sku, "stock": stock, "users": users}
     )
@@ -138,6 +138,29 @@ async def test_checkout(client):
     await wait_for_order(client, user, order, sku, expected)
 
 
+async def test_mixed_quantity_checkout(client):
+    quantities = [1, 3, 2, 4] * 4
+    stock = sum(quantities)
+    sku, buyers = await seed(client, stock=stock, users=len(quantities))
+
+    async def buy(user, qty):
+        hold = (await reserve(client, sku, user, qty)).raise_for_status().json()
+        rid = hold["reservation_id"]
+        order = (await checkout(client, user, rid, rid)).raise_for_status().json()
+        assert order["reservation_id"] == rid
+        return order["id"]
+
+    ids = await asyncio.gather(*(buy(u, q) for u, q in zip(buyers, quantities, strict=True)))
+    assert len(set(ids)) == len(buyers)
+    for _ in range(100):
+        counts = await stats(client, sku)
+        if counts["confirmed"] == stock:
+            assert counts["available"] == counts["held"] == counts["oversell_count"] == 0
+            return
+        await asyncio.sleep(0.2)
+    pytest.fail(f"Unsettled stock {counts}")
+
+
 async def test_capture_batch_validation(client):
     event = {
         "event_id": str(uuid4()),
@@ -175,7 +198,8 @@ NOTIFICATIONS = (PUBLIC or "http://notifier:8000") + "/api/notifications"
 
 
 async def test_projection_and_notifications(client):
-    sku, (user, other) = await seed(client, users=2)
+    # ETags cover the entire store. Other flows may still have events in flight.
+    sku, (user, other) = await seed(client, users=2, store="flow-" + uuid4().hex)
     url = f"{CATALOG}/stores/{sku['store_id']}/products"
 
     async def listing(available):

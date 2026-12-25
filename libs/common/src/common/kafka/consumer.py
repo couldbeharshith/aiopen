@@ -34,7 +34,7 @@ from common.events import Envelope, decode_envelope, dlq_topic, spec_for_type
 from common.logging import get_logger
 
 DEFAULT_BATCH_SIZE: Final = 500
-DEFAULT_POLL_TIMEOUT_S: Final = 0.2
+DEFAULT_POLL_TIMEOUT_S: Final = 0.03
 HANDLER_RETRIES: Final = 5
 HANDLER_RETRY_BASE_S: Final = 0.05
 HANDLER_RETRY_CAP_S: Final = 1.6
@@ -399,7 +399,8 @@ class ConsumerRunner:
         self.topics = sorted({spec_for_type(event_type).topic for event_type in self._routes})
         self._batch_size = batch_size
         self._poll_timeout_s = poll_timeout_s
-        self._pause_at = max_buffered_per_partition or batch_size
+        # A full fetch from a single hot partition should not immediately pause it.
+        self._pause_at = max_buffered_per_partition or 4 * batch_size
         self._resume_below = max(1, self._pause_at // 2)
         self._handler_retries = handler_retries
         self._handler_retry_base_s = handler_retry_base_s
@@ -551,7 +552,7 @@ class ConsumerRunner:
         group: list[ConsumedEvent] = []
         started = time.perf_counter()
         try:
-            for item in islice(worker.queue, 32):
+            for item in islice(worker.queue, 96):
                 headers = message_headers(item)
                 if headers.get("event_type") != kind or not route.matches(headers):
                     break

@@ -347,3 +347,34 @@ External Docker k6 against public HTTPS from a second VM, MODE=checkout, pre-res
 | 1798200974400 (RATE=3000) | 9000 | 96 | 2551 | 43.6 | 7725 |
 
 The first two runs reconciled every order, capture and reservation with zero oversell. The fixed-rate run failed its thresholds. k6 reported 1,276 dropped iterations and sent 7,725 successful requests. All 1,275 unused holds expired. Audit matched 7,725 captures. A repeat at 128 VUs (1798201066912, N=15000) accepted 12,495 at 2,483/s with 61.8 ms p95 and 2,506 dropped iterations. These short admission measurements exclude reservation setup and settlement drain.
+
+## Checkout and settlement on OCI
+
+The public HTTPS endpoint accepted 96,000 unique orders in 27.84 seconds, averaging 3,448.65/s at 32.77 ms p95. No shedding, drops or unexpected errors. Run bench-1798211760474 started checkout at 15:17:09 UTC on Dec 25. The ledger audit matched all 96,000 orders, captures and reservations after drain. At 15:17:50 only 26,053 orders were CONFIRMED. The audit passed by 15:18:30. This measures durable checkout admission with pre-reserved stock. It excludes reservation setup and is not a claim of 3,449 payments settled each second.
+
+Reproduce on Linux with the production overlay, 8 logical CPUs, 16 GB RAM, POSTGRES_SHARED_BUFFERS=3GB, POSTGRES_EFFECTIVE_CACHE_SIZE=10GB and WORKER_CPUS=6-7. Leave WORKER_CPUS blank on machines with different CPU numbering. The database uses open_datasync with synchronous commits. A separate 2-OCPU VM ran the following from the repository root.
+
+```sh
+docker run --rm -v "$PWD/loadtest/sale.ts:/sale.ts:ro" grafana/k6:1.3.0 run -q \
+  -e BASE=https://harshith-aiopen.duckdns.org -e MODE=checkout -e N=96000 -e VUS=80 -e RATE=0 /sale.ts
+# On the backend, substitute the new run ID and actual accepted count.
+sudo docker compose exec -T postgres sh -s -- bench-1798211760474 96000 <loadtest/reconcile.sh
+```
+
+The 80-client run used shared iterations. The script packs UUIDs in blocks of 128 to bound k6 setup allocation and slicing. After this run, setup gained keyed retries for 503 responses as well as 429. No checkout retry is hidden in the measurements.
+
+Go ingress groups ready inventory attachments by order, preserving request positions through SQL ordinality. A lost response can retry the same bindings once. Python fallback uses the original single call. The payment mock runs two dispatchers with SKIP LOCKED leases and signed batches up to 64. Settlement inserts outbox rows with one unnest statement. Fresh confirmations for a single SKU lock the reservations in ID order, update counters once and emit one ordered stock snapshot per event. Duplicates and mixed groups roll back the fast path and use the existing transitions. Fetching 500 events used to trigger an immediate partition pause. Buffering four fetches and polling at 30 ms reduced observed inventory drain time for 24,000 checkouts from about 27 to 15 seconds before CPU isolation.
+
+PostgreSQL occupied about 2.5 logical CPUs during admission, with WAL writes on the critical path. Gateway and ingress each used about one. CPU isolation trades slower payment drain for more admission capacity. A local rate limiter and two Go writers regressed throughput. Redis admission and four writers remain enabled.
+
+### Paced checkout test
+
+With WORKER_CPUS=5-7, N=96000, VUS=160 and RATE=3200 the same external test averaged 3,034.88 accepted/s over 30.02 seconds. Run bench-1798212003034 recorded 47.40 ms p95, 91,101 attempted and accepted, no 429 or unexpected HTTP errors, and 4,900 k6 dropped iterations. The scheduled-arrival and attempted-count thresholds failed. The generator hit its VU ceiling at startup. k6 counted one more dropped iteration than the difference between N and attempts. The 4,899 unused reservations were still held at teardown. Settlement continued after admission and all 91,101 orders were confirmed by 15:22:59 UTC.
+
+During a separate test with a single packed string the generator saturated and 19 inventory attachments returned too late. All 59,981 accepted orders settled and 19 orphaned holds expired. The private client now retries an ambiguous batch once with the original identifiers. Setup 429 and 503 responses are retried once with the same reservation key and logged separately.
+
+### Longer run and contention
+
+With the two-thread worker configuration above and N=108000, VUS=80, RATE=0, external k6 sustained 3,414.91 accepted/s over 31.63 seconds at 32.68 ms p95. All attempts succeeded with zero drops. Run bench-1798212189590 began checkout at 15:24:30 UTC. At 15:25:22, 19,005 orders had confirmed and 88,995 were confirming. By 15:26:10 the audit matched 108,000 confirmed orders to 108,000 captured payments and reservations. No held stock, mismatches or oversell remained. Worker bandwidth remains a constraint for longer sales. The checkout rate cannot be extrapolated to indefinite steady-state settlement.
+
+The paced run also reconciled 91,101 orders with 4,899 units returned to stock after expiry. In a separate MODE=hammer run (bench-1798212379351, N=5000, VUS=64), 500 units yielded exactly 500 reservations and 4,500 sold-out responses. Oversell and mismatches were zero.

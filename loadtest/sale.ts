@@ -91,16 +91,35 @@ export function setup() {
   });
 
   if (mode === "checkout") {
-    batches(n, i => [
+    const prepare = i => [
       "POST", base + "/api/cart/reserve", JSON.stringify({ ...sku(run, i), qty: 1 }),
-      params("pre-reserve", tokens[i % tokens.length]),
-    ], response => {
+      params("pre-reserve", tokens[i % tokens.length], run + "-" + i),
+    ];
+    let retryAt = 0;
+    batches(n, prepare, (response, i) => {
+      if (response.status === 429 || response.status === 503) {
+        // Requests within a single HTTP batch were issued together.
+        if (i >= retryAt) {
+          console.warn("Setup HTTP " + response.status + " at reservation " + i + ", retrying once");
+          sleep(Number(response.headers["Retry-After"] || 1));
+          retryAt = (Math.floor(i / 32) + 1) * 32;
+        }
+        response = http.batch([prepare(i)])[0];
+      }
       if (response.status !== 201) throw Error("pre-reserve " + response.status);
-      reservations.push(response.json().reservation_id);
+      const id = response.json().reservation_id;
+      if (typeof id !== "string" || id.length !== 36) throw Error("Invalid reservation UUID");
+      reservations.push(id);
     });
   }
   console.log(JSON.stringify({ run, stores, products, stock, mode, n, vus, rate }));
-  return { run, tokens, reservations };
+  // k6 copies setup data to each VU. Keep UUIDs contiguous to avoid allocating
+  // tens of thousands of JS strings before each VU sends its first request.
+  const chunks: string[] = [];
+  for (let i = 0; i < reservations.length; i += 128) {
+    chunks.push(reservations.slice(i, i + 128).join(""));
+  }
+  return { run, tokens, chunks };
 }
 
 export default function(data) {
@@ -109,7 +128,8 @@ export default function(data) {
   attempted.add(1);
   const item = sku(data.run, i);
   const token = data.tokens[i % data.tokens.length];
-  let reservation = data.reservations[i];
+  const offset = (i % 128) * 36;
+  let reservation = data.chunks[Math.floor(i / 128)]?.slice(offset, offset + 36);
   let response;
   if (festival) {
     const listing = http.get(base + "/api/stores/" + item.store_id + "/products", params("catalog"));

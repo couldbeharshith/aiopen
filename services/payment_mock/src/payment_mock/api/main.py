@@ -186,7 +186,7 @@ async def dispatch(db, settings):
                            deliver_at=now()+greatest($1::float8,least(60,2^attempts))
                              *interval '1 second'
                            WHERE order_id IN (SELECT order_id FROM intents WHERE deliver_at<=now()
-                             ORDER BY deliver_at LIMIT 32 FOR UPDATE SKIP LOCKED)
+                             ORDER BY deliver_at LIMIT 64 FOR UPDATE SKIP LOCKED)
                            RETURNING *""",
                         settings.webhook_delivery_timeout_s + 1,
                     )
@@ -213,12 +213,13 @@ async def lifespan(app: FastAPI):
     app.state.db = db
     app.state.settings_payment = settings
     readiness(app).add("postgres", db.ping)
-    task = asyncio.create_task(dispatch(db, settings))
+    tasks = [asyncio.create_task(dispatch(db, settings)) for _ in range(2)]
     try:
         yield
     finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await db.close()
 
 

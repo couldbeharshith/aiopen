@@ -51,6 +51,7 @@ type verifiedBuyer struct {
 	expires time.Time
 }
 type checkout struct {
+	pending      [lanes]chan request
 	buyers       [4096]atomic.Pointer[verifiedBuyer]
 	metrics      *metrics
 	db           *pgxpool.Pool
@@ -94,6 +95,12 @@ func newCheckout(db *pgxpool.Pool, m *metrics) http.HandlerFunc {
 		http: &http.Client{Timeout: time.Duration(seconds("INVENTORY_ATTACH_TIMEOUT_MS")) * time.Millisecond,
 			Transport:     &http.Transport{MaxIdleConnsPerHost: 256, IdleConnTimeout: 30 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if os.Getenv("INVENTORY_INTERNAL_URL") == "http://inventory-attach:8000" {
+		for i := range c.pending {
+			c.pending[i] = make(chan request, 128)
+			go c.group(c.pending[i])
+		}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		c.handle(w, r)
@@ -137,7 +144,7 @@ func (c *checkout) token() string {
 	return c.serviceToken
 }
 
-func (c *checkout) attach(ctx context.Context, o order, user uuid.UUID, cid string) (details, int) {
+func (c *checkout) single(ctx context.Context, o order, user uuid.UUID, cid string) (details, int) {
 	var d details
 	body, _ := json.Marshal(map[string]uuid.UUID{"order_id": o.ID, "user_id": user})
 	url := os.Getenv("INVENTORY_INTERNAL_URL") + "/internal/reservations/" + o.Reservation.String() + "/attach"

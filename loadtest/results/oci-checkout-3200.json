@@ -1,0 +1,22 @@
+{
+  "run": "bench-1798212003034",
+  "mode": "checkout",
+  "stores": 1,
+  "products": 1,
+  "stock": 96000,
+  "vus": 160,
+  "rate": 3200,
+  "attempted": 91101,
+  "dropped": 4900,
+  "accepted": 91101,
+  "attempted_rps": 3034.879072556466,
+  "accepted_rps": 3034.879072556466,
+  "operation_p95_ms": 47.39518,
+  "sold_out": 0,
+  "shed": 0,
+  "unexpected_error_rate": 0,
+  "held": 4899,
+  "confirmed": 91101,
+  "oversell": 0,
+  "mismatches": 0
+}

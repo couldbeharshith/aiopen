@@ -74,3 +74,7 @@ Dec 25 settlement pass. Apply inventory migration 20261225000100 with dbmate bef
 Dedicated OCI k6 host verified Dec 25. Docker and grafana/k6:1.3.0 are installed. Only sale.ts is needed on the generator. Use the public hostname without a Docker hostname override. Keep load off the laptop. Check todo.md for run IDs and reconcile on the backend.
 
 Dec 25 public checkout. Build inventory-attach once for both Go roles, recreate checkout-ingress and inventory-attach together. Caddy sends authenticated checkout POSTs to ingress. Python handles lookups, webhooks, workers and the fallback. Recreate gateway and prometheus when replacing bind-mounted configs and check checkout_ingress_requests_total. Use a separate k6 VM. Count only unique accepted orders and audit again after expired holds drain.
+
+Dec 25 evening. Benchmark via Docker k6 on the load VM. See ARCHITECTURE.md for CPU topology, admission vs settlement, setup retries and run IDs. Public 96,000 run reconciled at 3,449 accepted/s on 80 clients. Recheck CPU numbering before setting WORKER_CPUS on a different machine. Never turn off synchronous commit. Go inventory batch endpoint is internal only. Keep the 64-item signed callback contract. Run the mixed quantity test and verify the ledger after drain. Roll out common Kafka changes by rebuilding both worker images.
+
+Latest audited run bench-1798212189590. N=108000, VUS=80, RATE=0, 3415/s for 31.63 s at 32.68 ms p95. The 3200 arrival run accepted 3035/s with dropped iterations. Read ARCHITECTURE.md before quoting throughput.

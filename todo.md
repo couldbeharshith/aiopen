@@ -145,3 +145,7 @@ Final 6,000-order burst bench-1798195095479. At N=22500 RATE=750 use bench-17981
 Dec 25 dedicated generator. Run the checkout command from the generator using the public BASE and mount "$PWD/sale.ts:/tests/sale.ts:ro". Burst bench-1798199420144 used N=6000 VUS=64. Paced bench-1798199447950 used N=22500 VUS=128 RATE=750. Stress bench-1798199510342 used N=6000 VUS=256 RATE=3000. Reconcile on the backend with 6000, 22256 and 2239 accepted respectively. Both paced runs dropped iterations.
 
 Dec 25. Go admission deployed. Repeat external k6 after profiling PostgreSQL commit waits and settlement lag. The 3,000/s target remains open. See ARCHITECTURE.md for audited runs.
+
+Dec 25 evening. Verified 96,000 unique pre-reserved checkouts with ledger reconciliation. Keep closed-loop throughput, paced arrivals and settlement separate. Revisit long-run worker bandwidth and catalog lag before extrapolating. Keep OCI-to-Azure migration and incognito checks on the release checklist.
+
+Verified 108,000 checkouts over 31.63 s and a 5,000-attempt contention test for 500 units. Paced 3,200/s still dropped iterations. Improve steady-state payment and event drain before claiming sustained settlement.
