@@ -378,3 +378,17 @@ During a separate test with a single packed string the generator saturated and 1
 With the two-thread worker configuration above and N=108000, VUS=80, RATE=0, external k6 sustained 3,414.91 accepted/s over 31.63 seconds at 32.68 ms p95. All attempts succeeded with zero drops. Run bench-1798212189590 began checkout at 15:24:30 UTC. At 15:25:22, 19,005 orders had confirmed and 88,995 were confirming. By 15:26:10 the audit matched 108,000 confirmed orders to 108,000 captured payments and reservations. No held stock, mismatches or oversell remained. Worker bandwidth remains a constraint for longer sales. The checkout rate cannot be extrapolated to indefinite steady-state settlement.
 
 The paced run also reconciled 91,101 orders with 4,899 units returned to stock after expiry. In a separate MODE=hammer run (bench-1798212379351, N=5000, VUS=64), 500 units yielded exactly 500 reservations and 4,500 sold-out responses. Oversell and mismatches were zero.
+
+### Settlement measurement plan
+
+**Open target — 3,000+ fully confirmed orders/s with zero oversell on the existing OCI backend.** The [108,000-order k6 summary](loadtest/results/oci-checkout-108000.json) measures HTTP acceptance. Its final count comes from the inventory check during teardown. The separate ledger audit verifies eventual payment and order outcomes. Neither records the time of each final order commit.
+
+The clearest evidence of the backlog is the snapshot taken 52 seconds after checkout began. Only 19,005 orders were CONFIRMED. The other 88,995 were CONFIRMING, waiting for inventory processing or for checkout to consume its result. The audit timestamp is an upper bound on completion time. It cannot identify the slowest stage.
+
+After review, use the following protocol for baseline and comparison runs.
+
+1. Use the separate k6 VM and a fresh run ID. Record stock, concurrency, arrival rate, worker CPU allocation and application revision. Keep all consumers running.
+2. Count each distinct order once when its transition to CONFIRMED commits in checkout. Record per-second completions for the run, checkout-to-confirmation p95, time to last confirmation and the number still pending. Exclude retries and duplicate deliveries.
+3. Report a continuous 30-second window under active load alongside the full run including drain. Show accepted and confirmed rates over the same window, dropped arrivals, errors and backlog at both ends. A growing backlog indicates the offered rate exceeds sustainable capacity.
+4. Compare payment intent creation, signed callback delivery, checkout outbox age, Kafka partition lag, inventory execution and final checkout writes. Correlate these with CPU contention, PostgreSQL lock waits and WAL sync timing. Start with the deployed worker affinity of CPUs 6–7 and measure the effect of changing it.
+5. Reconcile order IDs, reservation ownership, quantities and captured amounts after drain. Check stock conservation per SKU, zero oversell, no duplicate captures and no stranded holds. Run duplicate, decline, timeout and mixed-quantity cases separately.

@@ -4,6 +4,10 @@ The hiring challenge rewards zero oversell, sustained checkout throughput and a 
 
 ## New thread handoff
 
+**Review checkpoint after 02b1fd1.** The user requested a documentation-only push and a pause. Wait for explicit approval before profiling, running benchmarks, editing implementation files or changing the VMs. Once approved, target 3,000+ unique, fully confirmed orders per second with zero oversell on the same 4-OCPU, 16 GB OCI backend. Use the second VM only for load generation.
+
+Start with [the settlement measurement plan](ARCHITECTURE.md#settlement-measurement-plan). The 3,415/s result measures checkout acceptance. The recorded final count proves eventual reconciliation but gives no sustained confirmation rate. Establish the baseline before tuning. Preserve signed callbacks, idempotency, compensation, synchronous commits and transactional outboxes. Record the worker CPU allocation and compare admission, confirmation, backlog and drain time together.
+
 Read this file and ARCHITECTURE.md first, then inspect Git history and status excluding temp/. The user explicitly authorized Python, Docker-only execution, focused tests, simplifying the existing plan and meaningful commits and pushes to origin/main. Phases 1–3 deployed Dec 24 on OCI Mumbai and Vercel. See todo.md for login and migration notes. Read todo.md for progress. Keep Python and measure before and after changes. Stop after Phase 3 and deployment verification. Do not automatically start another phase based on dates. The user wants a clean, high-performance project a hiring judge can navigate in ten minutes.
 
 - As of Dec 23, pushed e85569e (inventory) and e7d8ab8 (payments). Docker reproduced the last-unit 409 bug before the fix. Last-unit replay, 80 requests for 17 units, and the HMAC raw-byte and timestamp test passed locally. Local measurements are in ARCHITECTURE.md. Public k6 results are in loadtest/results.
