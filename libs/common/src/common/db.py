@@ -163,9 +163,10 @@ class Database:
         await self.pool.close()
 
     @asynccontextmanager
-    async def acquire(self) -> AsyncGenerator[Connection]:
+    async def acquire(self, *, wait_s: float | None = None) -> AsyncGenerator[Connection]:
         try:
-            conn = await self.pool.acquire(timeout=self.acquire_timeout_s)
+            timeout = self.acquire_timeout_s if wait_s is None else wait_s
+            conn = await self.pool.acquire(timeout=timeout)
         except TimeoutError as exc:
             raise DatabaseOverloaded() from exc
         except Exception as exc:

@@ -83,6 +83,10 @@ async def callback(client, order, amount=None, event_id=None):
         "order_id": order["id"],
         "amount_paise": order["amount_paise"] if amount is None else amount,
     }
+    return await signed_callback(client, payload)
+
+
+async def signed_callback(client, payload):
     request = client.build_request("POST", f"{CHECKOUT}/payments/webhook", json=payload)
     request.headers["X-Signature"] = sign(
         SecretStr(os.environ["WEBHOOK_SECRET"]), request.content, int(time.time())
@@ -132,6 +136,23 @@ async def test_checkout(client):
     for _ in range(2):
         assert (await callback(client, order, event_id=event_id)).status_code == 204
     await wait_for_order(client, user, order, sku, expected)
+
+
+async def test_capture_batch_validation(client):
+    event = {
+        "event_id": str(uuid4()),
+        "type": "payment.succeeded",
+        "order_id": str(uuid4()),
+        "amount_paise": 100,
+    }
+    url = f"{CHECKOUT}/payments/webhook"
+    assert (await client.post(url, json=[event])).status_code == 401
+    for invalid in ([], [event] * 65):
+        assert (await signed_callback(client, invalid)).status_code == 422
+    for invalid in ([event], [event, event], [{**event, "type": "payment.failed"}]):
+        response = await signed_callback(client, invalid)
+        assert response.status_code == 409
+        assert response.json()["code"] == "RETRY_SINGLE"
 
 
 async def test_hold_expires(client):

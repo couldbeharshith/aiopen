@@ -119,13 +119,17 @@ async def cancel(order_id: UUID, body: Payment, request: Request):
         return {"status": status}
 
 
-async def deliver(client, settings, row):
-    event = PaymentEvent(
+def callback_event(row):
+    return PaymentEvent(
         event_id=row["event_id"],
         order_id=row["order_id"],
         amount_paise=row["amount_paise"],
         type="payment.succeeded" if row["status"] == "CAPTURED" else "payment.failed",
     )
+
+
+async def deliver(client, settings, row):
+    event = callback_event(row)
     body = event.model_dump_json().encode()
     headers = {
         "Content-Type": "application/json",
@@ -150,27 +154,44 @@ async def deliver(client, settings, row):
     return event.order_id
 
 
+async def deliver_due(client, settings, rows):
+    if len(rows) > 1 and all(row["status"] == "CAPTURED" for row in rows):
+        body = ("[" + ",".join(callback_event(r).model_dump_json() for r in rows) + "]").encode()
+        headers = {
+            "Content-Type": "application/json",
+            "X-Signature": sign(settings.webhook_secret, body, int(time.time())),
+            "X-Correlation-ID": rows[0]["correlation_id"],
+        }
+        try:
+            async with client.post(
+                settings.checkout_webhook_url, data=body, headers=headers, allow_redirects=False
+            ) as response:
+                if response.status == 204:
+                    return [r["order_id"] for r in rows]
+        except (aiohttp.ClientError, TimeoutError):
+            log.warning("payment.batch_retry", size=len(rows))
+    results = await asyncio.gather(*(deliver(client, settings, row) for row in rows))
+    return [item for item in results if item is not None]
+
+
 async def dispatch(db, settings):
     async with aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=settings.webhook_delivery_timeout_s)
     ) as client:
         while True:
             try:
-                async with db.transaction() as conn:
+                async with db.acquire() as conn:
                     rows = await conn.fetch(
                         """UPDATE intents SET attempts=attempts+1,
                            deliver_at=now()+greatest($1::float8,least(60,2^attempts))
                              *interval '1 second'
                            WHERE order_id IN (SELECT order_id FROM intents WHERE deliver_at<=now()
-                             ORDER BY deliver_at LIMIT 16 FOR UPDATE SKIP LOCKED)
+                             ORDER BY deliver_at LIMIT 32 FOR UPDATE SKIP LOCKED)
                            RETURNING *""",
                         settings.webhook_delivery_timeout_s + 1,
                     )
                 if rows:
-                    results = await asyncio.gather(
-                        *(deliver(client, settings, row) for row in rows)
-                    )
-                    completed = [item for item in results if item is not None]
+                    completed = await deliver_due(client, settings, rows)
                     if completed:
                         async with db.acquire() as conn:
                             await conn.execute(

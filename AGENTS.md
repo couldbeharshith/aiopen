@@ -68,3 +68,5 @@ Dec 25 IST. Go 1.27.5 installed on Windows. Still build and test via Docker. ser
 OCI verification for 0d50119. Public festival completed all 50,000 at 77/s, slower than the original public run. All extended holds from the failed arrival-rate test expired. Check todo.md for audit IDs. Keep public and colocated results separate.
 
 Dec 25 follow-up. Use OCI for Docker builds and k6. Keep the laptop load light. Four checkout API replicas, checkout worker pools capped at 12 and catalog pools at 10 per process. uv excludes services/attach. Confirm saga version and outbox guards when changing the CTEs. Reconcile using loadtest/reconcile.sh.
+
+Dec 25 settlement pass. Apply inventory migration 20261225000100 with dbmate before benchmarking. Keep the primary-key lock independent of expiry predicates. Signed callback arrays and ordered partition groups retain single-event fallback. On reboot check Prometheus is running as well as API readiness. Keep saga and consumer retry tests in Docker. See the PostgreSQL section in ARCHITECTURE.md for the 3,000/s shortfall.

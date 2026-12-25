@@ -248,7 +248,7 @@
     },
     "/api/payments/webhook": {
       "post": {
-        "description": "HMAC-SHA256 over ASCII Unix seconds, a dot and the original request bytes. X-Signature: t=<seconds>,v1=<hex>.",
+        "description": "HMAC-SHA256 over ASCII Unix seconds, a dot and the original request bytes. X-Signature: t=<seconds>,v1=<hex>. Accepts one payment or 1 to 64 successful captures. On batch conflict retry each event individually with its original event ID.",
         "operationId": "webhook_api_payments_webhook_post",
         "parameters": [
           {
@@ -266,39 +266,83 @@
           "content": {
             "application/json": {
               "schema": {
-                "properties": {
-                  "amount_paise": {
-                    "minimum": 0,
-                    "title": "Amount Paise",
-                    "type": "integer"
-                  },
-                  "event_id": {
-                    "format": "uuid",
-                    "title": "Event Id",
-                    "type": "string"
-                  },
-                  "order_id": {
-                    "format": "uuid",
-                    "title": "Order Id",
-                    "type": "string"
-                  },
-                  "type": {
-                    "enum": [
-                      "payment.succeeded",
-                      "payment.failed"
+                "oneOf": [
+                  {
+                    "properties": {
+                      "amount_paise": {
+                        "minimum": 0,
+                        "title": "Amount Paise",
+                        "type": "integer"
+                      },
+                      "event_id": {
+                        "format": "uuid",
+                        "title": "Event Id",
+                        "type": "string"
+                      },
+                      "order_id": {
+                        "format": "uuid",
+                        "title": "Order Id",
+                        "type": "string"
+                      },
+                      "type": {
+                        "enum": [
+                          "payment.succeeded",
+                          "payment.failed"
+                        ],
+                        "title": "Type",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "event_id",
+                      "order_id",
+                      "amount_paise",
+                      "type"
                     ],
-                    "title": "Type",
-                    "type": "string"
+                    "title": "PaymentEvent",
+                    "type": "object"
+                  },
+                  {
+                    "items": {
+                      "properties": {
+                        "amount_paise": {
+                          "minimum": 0,
+                          "title": "Amount Paise",
+                          "type": "integer"
+                        },
+                        "event_id": {
+                          "format": "uuid",
+                          "title": "Event Id",
+                          "type": "string"
+                        },
+                        "order_id": {
+                          "format": "uuid",
+                          "title": "Order Id",
+                          "type": "string"
+                        },
+                        "type": {
+                          "enum": [
+                            "payment.succeeded",
+                            "payment.failed"
+                          ],
+                          "title": "Type",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "event_id",
+                        "order_id",
+                        "amount_paise",
+                        "type"
+                      ],
+                      "title": "PaymentEvent",
+                      "type": "object"
+                    },
+                    "maxItems": 64,
+                    "minItems": 1,
+                    "type": "array"
                   }
-                },
-                "required": [
-                  "event_id",
-                  "order_id",
-                  "amount_paise",
-                  "type"
-                ],
-                "title": "PaymentEvent",
-                "type": "object"
+                ]
               }
             }
           },

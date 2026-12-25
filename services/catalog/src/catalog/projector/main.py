@@ -31,7 +31,22 @@ lag = Histogram(
 )
 
 
-async def project(db: Database, envelope):
+def stock_args(envelope):
+    data = envelope.data
+    sale = data if isinstance(data, ReservationConfirmed) else None
+    return (
+        data.store_id,
+        data.product_id,
+        data.stock.available,
+        data.stock.version,
+        data.is_flash if isinstance(data, StockAdjusted) else None,
+        sale.reservation_id if sale else None,
+        sale.qty if sale else None,
+        envelope.time,
+    )
+
+
+async def project(db: Database, envelope, rest=()):
     data = envelope.data
     async with db.acquire() as conn:
         if isinstance(data, StoreUpserted):
@@ -56,9 +71,8 @@ async def project(db: Database, envelope):
                 envelope.aggregate_version,
             )
         elif isinstance(data, InventoryEventData):
-            sale = data if isinstance(data, ReservationConfirmed) else None
             # Reseed releases and stock.adjusted may share the same version.
-            await conn.execute(
+            await conn.executemany(
                 """WITH sold AS (
                      INSERT INTO sales SELECT $6,$1,$2,$7,$8 WHERE $6::uuid IS NOT NULL
                      ON CONFLICT DO NOTHING
@@ -70,14 +84,7 @@ async def project(db: Database, envelope):
                    WHERE stock.version<excluded.version OR
                      (stock.version=excluded.version AND $5 IS NOT NULL
                       AND stock.is_flash<>$5)""",
-                data.store_id,
-                data.product_id,
-                data.stock.available,
-                data.stock.version,
-                data.is_flash if isinstance(data, StockAdjusted) else None,
-                sale.reservation_id if sale else None,
-                sale.qty if sale else None,
-                envelope.time,
+                [stock_args(envelope), *(stock_args(item) for item in rest)],
             )
 
 
@@ -96,9 +103,22 @@ async def main():
         await project(db, event.envelope)
         lag.observe(max(0, (datetime.now(UTC) - event.envelope.time).total_seconds()))
 
+    async def batch(group: list[ConsumedEvent]):
+        first = group[0].envelope
+        if not isinstance(first.data, InventoryEventData):
+            for event in group:
+                await handle(event)
+            return
+        await project(db, first, (event.envelope for event in group[1:]))
+        now = datetime.now(UTC)
+        for event in group:
+            lag.observe(max(0, (now - event.envelope.time).total_seconds()))
+
     try:
         async with subscribe(
-            settings.kafka_bootstrap_servers, "catalog-projector", Subscription(TYPES, handle)
+            settings.kafka_bootstrap_servers,
+            "catalog-projector",
+            Subscription(TYPES, handle, batch=batch),
         ) as task:
             waiter = asyncio.create_task(stop.wait())
             await asyncio.wait([waiter, task], return_when=asyncio.FIRST_COMPLETED)

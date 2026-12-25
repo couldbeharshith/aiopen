@@ -44,12 +44,28 @@ def export():
                 operation = methods["post"]
                 operation["description"] = (
                     "HMAC-SHA256 over ASCII Unix seconds, a dot and the original "
-                    "request bytes. X-Signature: t=<seconds>,v1=<hex>."
+                    "request bytes. X-Signature: t=<seconds>,v1=<hex>. "
+                    "Accepts one payment or 1 to 64 successful captures. On batch conflict "
+                    "retry each event individually with its original event ID."
                 )
                 operation["parameters"][0]["required"] = True
                 operation["requestBody"] = {
                     "required": True,
-                    "content": {"application/json": {"schema": PaymentEvent.model_json_schema()}},
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    PaymentEvent.model_json_schema(),
+                                    {
+                                        "type": "array",
+                                        "minItems": 1,
+                                        "maxItems": 64,
+                                        "items": PaymentEvent.model_json_schema(),
+                                    },
+                                ]
+                            }
+                        }
+                    },
                 }
         name = {
             inventory: "inventory",

@@ -5,9 +5,9 @@ from uuid import UUID
 
 import aiohttp
 from fastapi import Depends, FastAPI, Header, Request, Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from checkout.saga import payment_received
+from checkout.saga import payment_received, settle_captures
 from common.app import create_app, create_router, readiness
 from common.auth import (
     AuthSettings,
@@ -168,8 +168,8 @@ async def checkout(
         aggregate_version=1,
         correlation_id=correlation,
     )
-    # Only the winning INSERT emits order.created. Both writes commit in one round trip.
-    async with db.acquire() as conn:
+    # After attach, allow extra queue time to avoid stranding a payment hold under load.
+    async with db.acquire(wait_s=1.0) as conn:
         order = await conn.fetchrow(
             """WITH inserted AS (
                  INSERT INTO orders(id,reservation_id,user_id,store_id,product_id,qty,
@@ -217,11 +217,17 @@ async def get_order(id: UUID, user: CurrentUser, request: Request) -> Order:
         return Order.model_validate(dict(row))
 
 
+captures = TypeAdapter(Annotated[list[PaymentEvent], Field(min_length=1, max_length=64)])
+
+
 @router.post("/api/payments/webhook", status_code=204)
 async def webhook(request: Request, signature: Annotated[str, Header(alias="X-Signature")] = ""):
     raw = await request.body()
     verify(request.app.state.checkout, raw, signature)
     try:
+        if raw.lstrip().startswith(b"["):
+            await settle_captures(request.app.state.db, captures.validate_json(raw))
+            return
         event = PaymentEvent.model_validate_json(raw)
     except ValidationError:
         raise ProblemError(422, "INVALID_PAYMENT", "Invalid payment event.") from None

@@ -18,7 +18,7 @@ ORDER_EVENTS = {
 }
 
 
-def transition_events(order: Record, status: str, reason: str | None):
+def transition_events(order: Record, status: str, reason: str | None, version: int):
     sku = {
         "store_id": order["store_id"],
         "product_id": order["product_id"],
@@ -46,7 +46,7 @@ def transition_events(order: Record, status: str, reason: str | None):
             message,
             source="checkout",
             correlation_id=order["correlation_id"],
-            aggregate_version=order["version"] + 1,
+            aggregate_version=version,
         )
         for message in messages
     ]
@@ -55,7 +55,7 @@ def transition_events(order: Record, status: str, reason: str | None):
 async def transition(conn: Connection, order: Record, status: str, reason: str | None = None):
     # All inputs serialize on this order. Changing version invalidates in-flight HTTP actions.
     action = "cancel" if status in ("FAILED", "EXPIRED") else None
-    primary, *extra = transition_events(order, status, reason)
+    primary, *extra = transition_events(order, status, reason, order["version"] + 1)
     updated = await conn.fetchval(
         """WITH changed AS (
              UPDATE orders SET status=$2, version=version+1, action=$3,
@@ -78,6 +78,51 @@ async def transition(conn: Connection, order: Record, status: str, reason: str |
         transitions.labels(status).inc()
         for message in extra:
             await OutboxWriter.add(conn, message)
+
+
+async def settle_captures(db: Database, batch: list[PaymentEvent]) -> None:
+    # Only fresh captures can share a transaction. A conflict rolls back the whole
+    # batch so the provider can retry individually through the compensation path.
+    if len({event.event_id for event in batch}) != len(batch):
+        raise ProblemError(409, "RETRY_SINGLE", "Repeated payment event ID.")
+    if any(event.type != "payment.succeeded" for event in batch):
+        raise ProblemError(409, "RETRY_SINGLE", "Deliver failures individually.")
+    async with db.transaction() as conn:
+        rows = await conn.fetch(
+            """WITH incoming AS (
+                 SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::bigint[])
+                   AS p(id,event_id,amount)
+               ), locked AS (
+                 SELECT o.id,o.status,p.event_id FROM orders o JOIN incoming p USING(id)
+                 WHERE o.amount_paise=p.amount
+                 ORDER BY o.id FOR UPDATE OF o
+               ), claimed AS (
+                 INSERT INTO inbox(consumer,event_id)
+                 SELECT 'payments',event_id FROM locked
+                 WHERE status='PENDING_PAYMENT' ORDER BY event_id
+                 ON CONFLICT DO NOTHING RETURNING event_id
+               )
+               UPDATE orders o SET status='CONFIRMING', version=version+1,
+                 action=NULL, run_at=NULL
+               FROM locked JOIN claimed USING(event_id)
+               WHERE o.id=locked.id AND o.deadline>clock_timestamp()
+               RETURNING o.*""",
+            [event.order_id for event in batch],
+            [event.event_id for event in batch],
+            [event.amount_paise for event in batch],
+        )
+        if len(rows) != len(batch):
+            raise ProblemError(409, "RETRY_SINGLE", "Retry each payment individually.")
+        await publish_batch(conn, rows, "CONFIRMING")
+    transitions.labels("CONFIRMING").inc(len(rows))
+
+
+async def publish_batch(conn: Connection, rows: list[Record], status: str):
+    commands = [transition_events(row, status, None, row["version"])[0] for row in rows]
+    await conn.executemany(
+        "INSERT INTO outbox(topic,key,event_type,payload,headers) VALUES ($1,$2,$3,$4,$5)",
+        [(c.topic, c.partition_key, c.type, c.to_bytes(), c.kafka_headers()) for c in commands],
+    )
 
 
 async def payment_received(db: Database, event: PaymentEvent):
@@ -141,6 +186,33 @@ def inventory_subscription(db: Database) -> Subscription:
             else:
                 await transition(conn, order, "FAILED", data.reason)
 
+    async def receive_batch(group: list[ConsumedEvent]) -> None:
+        if not isinstance(group[0].envelope.data, events.ReservationConfirmed):
+            for event in group:
+                await receive(event)
+            return
+        async with db.transaction() as conn:
+            rows = await conn.fetch(
+                """WITH incoming AS (
+                     SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::uuid[])
+                       AS i(id,reservation_id,event_id)
+                   ), claimed AS (
+                     INSERT INTO inbox(consumer,event_id)
+                     SELECT $4,event_id FROM incoming ON CONFLICT DO NOTHING RETURNING event_id
+                   )
+                   UPDATE orders o SET status='CONFIRMED',version=version+1
+                   FROM incoming i JOIN claimed USING(event_id)
+                   WHERE o.id=i.id AND o.reservation_id=i.reservation_id AND o.status='CONFIRMING'
+                   RETURNING o.*""",
+                [event.envelope.data.order_id for event in group],
+                [event.envelope.data.reservation_id for event in group],
+                [event.envelope.id for event in group],
+                GROUP,
+            )
+            if rows:
+                await publish_batch(conn, rows, "CONFIRMED")
+        transitions.labels("CONFIRMED").inc(len(rows))
+
     return Subscription(
         frozenset(
             {
@@ -152,4 +224,5 @@ def inventory_subscription(db: Database) -> Subscription:
         ),
         receive,
         {"has_order": "1"},
+        batch=receive_batch,
     )

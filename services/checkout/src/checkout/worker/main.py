@@ -28,7 +28,8 @@ async def claim_actions(db: Database):
         for order in expired:
             await transition(conn, order, "EXPIRED", "payment_timeout")
         return await conn.fetch(
-            """UPDATE orders SET run_at=now()+interval '3 seconds'
+            """UPDATE orders SET run_at=now()+CASE WHEN action='create'
+                 THEN interval '12 seconds' ELSE interval '3 seconds' END
                WHERE id IN (SELECT id FROM orders WHERE run_at<=now()
                  ORDER BY run_at LIMIT 64 FOR UPDATE SKIP LOCKED)
                RETURNING *"""
@@ -116,7 +117,18 @@ async def actions(db: Database, settings: Settings):
             if rows:
                 creates = [row for row in rows if row["action"] == "create"]
                 if len(creates) > 1:
-                    await acknowledge(db, await create_batch(client, signer, creates))
+                    # A signed callback clears the lease during the status change. Only
+                    # rejected intents need another write to schedule an earlier retry.
+                    accepted = await create_batch(client, signer, creates)
+                    if len(accepted) != len(creates):
+                        sent_ids = {row["id"] for row in accepted}
+                        retry = [row["id"] for row in creates if row["id"] not in sent_ids]
+                        async with db.acquire() as conn:
+                            await conn.execute(
+                                """UPDATE orders SET run_at=now()+interval '3 seconds'
+                                   WHERE id=ANY($1::uuid[]) AND action='create'""",
+                                retry,
+                            )
                     rows = [row for row in rows if row["action"] != "create"]
                 if rows:
                     sent = await asyncio.gather(

@@ -12,6 +12,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, Final, Literal, Protocol
 
 import httpx
@@ -144,6 +145,7 @@ class Subscription:
     event_types: frozenset[str]
     handler: EventHandler
     required_headers: Mapping[str, str] = field(default_factory=dict[str, str])
+    batch: Callable[[list[ConsumedEvent]], Awaitable[None]] | None = None
 
     def __post_init__(self) -> None:
         if not self.event_types:
@@ -341,12 +343,16 @@ class _PartitionWorker:
                 continue
             message = self.queue[0]
             try:
-                await self.runner.process(self, message)
+                count = await self.runner.process_group(self)
+                if not count:
+                    await self.runner.process(self, message)
+                    count = 1
             except _Abandoned:
                 return
             finally:
                 self.retrying = False
-            self.queue.popleft()
+            for _ in range(count):
+                message = self.queue.popleft()
             self.position = self.unstored_offset = _offset(message) + 1
 
 
@@ -533,6 +539,40 @@ class ConsumerRunner:
     async def _on_lost(self, _consumer: object, partitions: list[TopicPartition]) -> None:
         await self._close_workers(self._release(partitions), 0)
         _log.warning("consumer.partitions_lost", consumer=self.name, count=len(partitions))
+
+    async def process_group(self, worker: _PartitionWorker) -> int:
+        """Commit only a contiguous prefix. On failure use the single-event retry and DLQ path."""
+        if len(worker.queue) < 2:
+            return 0
+        kind = message_headers(worker.queue[0]).get("event_type", "")
+        route = self._routes.get(kind)
+        if not route or not route.batch:
+            return 0
+        group: list[ConsumedEvent] = []
+        started = time.perf_counter()
+        try:
+            for item in islice(worker.queue, 32):
+                headers = message_headers(item)
+                if headers.get("event_type") != kind or not route.matches(headers):
+                    break
+                body = decode_envelope(item.value() or b"")
+                if body.type != kind:
+                    break
+                group.append(
+                    ConsumedEvent(
+                        body, worker.topic, worker.partition, _offset(item), item.key(), headers
+                    )
+                )
+            if len(group) < 2:
+                return 0
+            with bound_request_context(*_request_context(group[0].headers)):
+                await route.batch(group)
+        except Exception:
+            CONSUMER_EVENTS.labels(self.name, worker.topic, "batch_fallback").inc()
+            return 0
+        self._observe(worker.topic, started)
+        CONSUMER_EVENTS.labels(self.name, worker.topic, "processed").inc(len(group))
+        return len(group)
 
     async def process(self, worker: _PartitionWorker, message: Message) -> None:
         """Pre-filter, decode and handle one message; returns once its offset may be stored."""

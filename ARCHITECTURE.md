@@ -296,3 +296,26 @@ The last configuration traded some burst latency for lower measured CPU. These a
 Checkout claims the event and locks the order in one statement. A version-guarded update feeds its primary outbox insert. Failed and expired orders also enqueue release in the same transaction. Catalog writes the sale and versioned stock together. Only the dedicated relay connection holds a session advisory lock. Stateless worker connections skip the extra reset query. Four checkout API processes share the VM with the other services. Checkout workers cap their pools at 12 and the three catalog processes at 10 each to keep headroom below 300 PostgreSQL connections.
 
 A repeat of the final build reached 1,010 accepted/s with p95 126 ms, 129 container CPU seconds and all 6,000 confirmed. A separate colocated festival run used 100 stores, 20 products, five units each and 64 VUs. It accepted 9,996 purchases at 383.3/s, shed four and had no unexpected errors. Checkout p95 was 190 ms and catalog p95 was 30 ms. After settlement, all captures and reservations matched, catalog contained 9,996 sales and four units remained available. This smaller local-network workload cannot establish a speedup over the 500-store WAN test.
+
+## PostgreSQL and payment settlement · Dec 25 IST
+
+After ANALYZE on a quiet database, EXPLAIN showed attachment scanning reservations_due by expiry and filtering by UUID. At the next burst the index was much larger than estimated. Migration 20261225000100 locks the owned row by primary key before evaluating status and expiry. PostgreSQL still enforces the unique order binding and all expiry rules. The API allows up to one second to acquire a connection after attachment to reduce abandoned holds. Normal admission still uses the shorter queue budget.
+
+Same OCI VM, k6 over gateway TLS, 64 VUs and one pre-reserved SKU. Each 6,000-order run confirmed every accepted order with no shedding or oversell.
+
+| Change | Accepted/s | Checkout p95 |
+| --- | ---: | ---: |
+| Restarted VM, partial index plan | 806 | 127 ms |
+| Primary key lookup | 1,142 | 107 ms |
+| Payment lookup and longer post-attach wait | 1,157 | 101 ms |
+| Grouped inventory and checkout confirmations | 1,107 | 139 ms |
+
+The first two runs read 35,085,229 and zero expiry-index entries respectively. Other runs can still read that index for actual expiration and evaluation tasks. The 1,157/s run is an intermediate build. Short bursts measure admission while settlement continues.
+
+The provider signs one raw JSON body containing up to 32 due captures. Single webhooks still work. Checkout validates the signature, locks orders in ID order, claims payment event IDs, checks amounts and deadlines, and commits status changes and outbox commands together. A batch conflict rolls back and the provider retries individual events. Declines and late captures still take the individual compensation path. Successful batched intent creation leaves a 12-second retry lease. The callback clears it with the status change, saving an indexed update. A missing callback can cause another idempotent provider call.
+
+Consumers can process up to 32 consecutive matching messages on one partition. They advance offsets only after success. An error falls back to single-message retries and dead-letter handling. Inventory runs its existing transition function only on a successful inbox claim. An early experiment returned a PostgreSQL composite type that asyncpg could not decode. Rollback drained the backlog and all 6,000 captures reconciled. The deployed query selects only the scalar outcome.
+
+At 500/s for 30 seconds, the largest sampled CONFIRMING count fell from 5,784 to 205 after grouping inventory, checkout and catalog work. The final run confirmed all 15,000 with 21.5 ms checkout p95. Samples were roughly three seconds apart. PostgreSQL synchronous commit remained enabled. A separate two-second 3,000/s target with 256 VUs failed. k6 reported 4,080 dropped iterations, 1,976 attempts, 37 shed and 1,939 confirmed. Generator and backend shared eight vCPUs.
+
+With the grouped catalog projector, the final 6,000-order burst reached 1,053 accepted/s at 118 ms p95. This ran during a prior test's hold-expiry polling. The 750/s attempts over 30 seconds delivered 745.8/s at 64 VUs and 746.6/s at 128 VUs. All 22,386 and 22,406 attempted checkouts respectively confirmed, with zero API shedding or oversell. Both failed the no-drop threshold. The load generator reported 115 and 95 dropped iterations. These are k6 counters, reported independently of the scripted N cap. All tests use pre-reserved stock and the same VM for generation and serving.

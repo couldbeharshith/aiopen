@@ -130,3 +130,14 @@ Public rerun bench-1798137836983 on 0d50119 matched 50,000 reservations, capture
 ### Dec 25 · four checkout replicas
 
 Use the colocated command above with VUS=64. Baseline bench-1798139287890, four replicas bench-1798139331130, saga bench-1798139559814, final bench-1798139729782 and repeat bench-1798139887431 all confirmed 6,000. For bench-1798139772349 use N=12000 RATE=300. For bench-1798139831381 use MODE=festival STORES=100 N=10000 with no RATE. Reconciliation matched 12,000 and 9,996 orders respectively. Do not run load tests concurrently.
+
+### PostgreSQL and settlement reruns · Dec 25
+
+- [x] Reproduced expiry-index scan after ANALYZE. Compared bench-1798192040344 and bench-1798194404843, then bench-1798194579622 and bench-1798194713605 after payment and worker changes. Each accepted 6,000.
+- [x] Compared N=15000 RATE=500 VUS=64 before and after grouped consumers. Both bench-1798194443081 and bench-1798194813793 matched all orders and captures.
+- [x] Bench-1798194876570 targeted N=6000 RATE=3000 VUS=256. Failed arrival threshold. Matched 1,939 confirmed and 4,061 available after expiry.
+- [ ] 3,000 sustained checkout requests/s remains open. Separate the load generator before sizing hardware. Always report offered, attempted, accepted and confirmed counts.
+
+For a quiet-period test, analyze reservations while the isolated benchmark workload has no active holds. Compare pg_stat_user_indexes.idx_tup_read for reservations_due and reservations_pkey before and after the run. Avoid resets of shared statistics.
+
+Final 6,000-order burst bench-1798195095479. At N=22500 RATE=750 use bench-1798194977424 with 64 VUs and 22386 accepted, bench-1798195037011 with 128 VUs and 22406 accepted. Both missed the no-drop threshold. The next measurement should use a separate generator in the same region.
