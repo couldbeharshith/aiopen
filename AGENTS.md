@@ -82,3 +82,11 @@ Dec 25 public checkout. Build inventory-attach once for both Go roles, recreate 
 Dec 25 evening. Benchmark via Docker k6 on the load VM. See ARCHITECTURE.md for CPU topology, admission vs settlement, setup retries and run IDs. Public 96,000 run reconciled at 3,449 accepted/s on 80 clients. Recheck CPU numbering before setting WORKER_CPUS on a different machine. Never turn off synchronous commit. Go inventory batch endpoint is internal only. Keep the 64-item signed callback contract. Run the mixed quantity test and verify the ledger after drain. Roll out common Kafka changes by rebuilding both worker images.
 
 Latest audited run bench-1798212189590. N=108000, VUS=80, RATE=0, 3415/s for 31.63 s at 32.68 ms p95. The 3200 arrival run accepted 3035/s with dropped iterations. Read ARCHITECTURE.md before quoting throughput.
+
+Dec 25 local settlement work: notifier event writes are grouped, and catalog
+stock snapshots are coalesced only in batches without explicit flash changes.
+Retain per-event sales, version ordering, signed payment callbacks, synchronous
+commits and durable outboxes. See ARCHITECTURE.md for measured local A/B results
+and reverted experiments. Never equate checkout admission with settlement.
+
+Dec 25 OCI review. User approved review and conditional deployment of the local changes. The catalog and notifier batches passed review and public regressions and are deployed. The best candidate accepted 3,453/s, but full confirmation throughput was 1,310–1,500/s compared with 1,549/s before deployment. All three 60k runs reconciled with zero oversell. PostgreSQL commit timestamp tracking is enabled on OCI for measurement. See loadtest/results/oci-settlement-review.json. The separate 3,000 confirmed/s target remains open.

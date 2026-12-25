@@ -16,6 +16,27 @@ class Settings(AuthSettings, DatabaseSettings, KafkaSettings):
     pass
 
 
+async def record_notifications(db: Database, group: list[ConsumedEvent]) -> None:
+    """Store a contiguous Kafka batch in one durable, idempotent statement."""
+    if not group:
+        return
+    rows = [
+        (e.id, e.data.user_id, e.type, e.data.reservation_id, e.data.order_id, e.time)
+        for e in (event.envelope for event in group)
+    ]
+    # Ordinality preserves first-write-wins even if a duplicate ID occurs in this batch.
+    # Sort equivalent IDs together while acquiring unique-index locks consistently.
+    async with db.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO notifications(event_id,user_id,type,reservation_id,order_id,occurred_at)
+               SELECT event_id,user_id,type,reservation_id,order_id,occurred_at
+               FROM unnest($1::uuid[],$2::uuid[],$3::text[],$4::uuid[],$5::uuid[],$6::timestamptz[])
+               WITH ORDINALITY AS n(event_id,user_id,type,reservation_id,order_id,occurred_at,pos)
+               ORDER BY event_id,pos ON CONFLICT(event_id) DO NOTHING""",
+            *zip(*rows, strict=True),
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = Settings()  # pyright: ignore[reportCallIssue]
@@ -24,20 +45,11 @@ async def lifespan(app: FastAPI):
     app.state.db = db
     readiness(app).add("postgres", db.ping)
 
+    async def batch(group: list[ConsumedEvent]):
+        await record_notifications(db, group)
+
     async def record(event: ConsumedEvent):
-        envelope = event.envelope
-        data = envelope.data
-        async with db.acquire() as conn:
-            await conn.execute(
-                """INSERT INTO notifications VALUES ($1,$2,$3,$4,$5,$6)
-                   ON CONFLICT(event_id) DO NOTHING""",
-                envelope.id,
-                data.user_id,
-                envelope.type,
-                data.reservation_id,
-                data.order_id,
-                envelope.time,
-            )
+        await batch([event])
 
     types = frozenset(
         {
@@ -50,7 +62,7 @@ async def lifespan(app: FastAPI):
     )
     try:
         async with subscribe(
-            settings.kafka_bootstrap_servers, "notifier", Subscription(types, record)
+            settings.kafka_bootstrap_servers, "notifier", Subscription(types, record, batch=batch)
         ) as task:
 
             async def check_consumer():

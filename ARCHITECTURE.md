@@ -392,3 +392,193 @@ After review, use the following protocol for baseline and comparison runs.
 3. Report a continuous 30-second window under active load alongside the full run including drain. Show accepted and confirmed rates over the same window, dropped arrivals, errors and backlog at both ends. A growing backlog indicates the offered rate exceeds sustainable capacity.
 4. Compare payment intent creation, signed callback delivery, checkout outbox age, Kafka partition lag, inventory execution and final checkout writes. Correlate these with CPU contention, PostgreSQL lock waits and WAL sync timing. Start with the deployed worker affinity of CPUs 6–7 and measure the effect of changing it.
 5. Reconcile order IDs, reservation ownership, quantities and captured amounts after drain. Check stock conservation per SKU, zero oversell, no duplicate captures and no stranded holds. Run duplicate, decline, timeout and mixed-quantity cases separately.
+
+### Local settlement optimization · Dec 25 (Windows Docker Desktop)
+
+The unchanged reference was c59532bb534c8024596c0525a61bf09464fd4636. A separate
+Compose project used fresh test keys and synthetic SKUs, no published ports,
+an internal network, PostgreSQL 18.7, synchronous commit and
+`track_commit_timestamp=on`. Docker Desktop's Linux VM provided 16 logical CPUs
+and 7.95 GB RAM; PostgreSQL shared buffers were 256 MB, Redis 256 MB and
+Redpanda 1 GB. The application replica counts were the local Compose defaults,
+workers were unpinned, k6 1.3.0 shared the host, and container logging was bounded
+JSON rather than the host fluentd listener. Results are local diagnostics, not
+a reproduction of OCI's two-VM HTTPS setup.
+
+Counted final checkout commits with `pg_xact_commit_timestamp(orders.xmin)`
+for terminal CONFIRMED orders, and reconciled order/reservation IDs, owner,
+SKU, quantity, integer captured amount, stock conservation and oversell.
+Inventory's k6 teardown count is not the checkout commit count. HTTP p95 is
+the final operation; the new optional RUN_ID and scenario timestamps identify
+the timed interval. New attempt p95 includes all operations within an
+iteration (including catalog and reserve in festival mode), but neither
+latency includes asynchronous settlement.
+
+First establish the baseline on unmodified images. Incrementally test one
+candidate at a time. Exploratory runs below used fresh synthetic SKUs on the
+same isolated database; its size, startup and cache state evolved, so
+individual timing differences are diagnostic, not controlled proof of
+causation. A final fresh-volume paired comparison follows.
+
+| Variant (12k/80 VUs unless noted) | Accepted/s | HTTP p95 ms | Active confirmed/s | Full incl. drain confirmed/s | Drain s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline 400/s, 64 VUs, 30s (81 dropped) | 397.23 | 32.37 | 360.50 | 340.65 | 4.98 |
+| Baseline burst | 1,838.24 | 100.46 | 799.33 | 1,034.93 | 5.07 |
+| Baseline 60k/80 VUs, 40.34s | 1,487.21 | 140.87 | 1,192.59 | 1,319.86 | 5.12 |
+| Notifier batch | 1,882.65 | 114.57 | 995.61 | 1,049.90 | 5.06 |
+| Notifier + catalog coalescing | 2,257.76 | 68.81 | 412.79 | 1,152.76 | 5.09 |
+| Go set-wise attachment experiment | 1,764.45 | 85.47 | 847.23 | 1,018.55 | 4.98 |
+| Old Go attachment control | 2,073.61 | 95.59 | 815.10 | 1,109.99 | 5.02 |
+| PostgreSQL JSONB wire serialization experiment | 1,803.16 | 90.84 | 726.52 | 987.71 | 5.49 |
+| Go set-wise order/outbox insert experiment | 1,681.61 | 131.52 | 681.19 | 987.15 | 5.02 |
+| Retained notifier + catalog control | 2,178.65 | 76.10 | 749.09 | 1,128.61 | 5.12 |
+| Kafka delivery callback coalescing experiment | 1,366.12 | 104.23 | 678.05 | 862.67 | 5.13 |
+
+Every burst accepted and eventually confirmed all 12,000 requests. The
+60,000-order baseline confirmed all 60,000. The paced baseline missed its
+arrival threshold; 11,920 unique attempts all confirmed. The 80 unused
+reservations later expired, returning all 80 units to available stock.
+No burst observed API shedding, unexpected errors, oversell, capture
+mismatch or stranded holds. Very short active confirmation rates depend
+strongly on the fixed mock callback delay, and should not be compared as
+steady state. The Go attachment and order write experiments, JSONB wire
+serialization and callback coalescing did not improve the observed workloads
+and were reverted, rather than keeping speculative changes.
+
+Retained improvements are deliberately small. Notifier groups already
+contiguous, validated events with one durable parameterized INSERT and
+preserves first-write-wins on duplicate event IDs. Kafka offsets still
+advance after success; failures use the existing single-event retry.
+The catalog uses one set-oriented SQL statement for a batch without explicit
+flash changes: every confirmed sale is still stored, the latest version of
+each SKU is applied once, equal-version ties select the first input, and
+current flash state is preserved. Reseed/flash adjustments retain the
+original ordered SQL. PostgreSQL notifications for identical store IDs are
+coalesced within the existing atomic batch. No API schemas, URLs, authentication,
+idempotency, stock lock transitions, payments, outbox guarantees or
+durability settings change. Existing Go ingress/attachment code is retained.
+
+In the 12k exploratory runs, notifier transaction commits fell from 11,971
+to 2,079 after batching (~83%, while inserts were nearly unchanged). Catalog
+row updates dropped from 16,278 to 388 after coalescing (~98%), retaining
+approximately 12,000 confirmed sale inserts. These counter deltas include
+background work and preparation/drain; collect fresh-volume comparable
+measurements before attributing an end-to-end speedup.
+
+#### Final matched comparisons
+
+Each 60,000-order arm used fresh Compose volumes and the same pre-reserved
+stock scenario (80 VUs, no fixed arrival rate). Both arms used identical
+Docker resources, instrumentation and k6 script. Results:
+
+| Metric | Baseline | Notifier + catalog | Change |
+| --- | ---: | ---: | ---: |
+| Active duration | 41.71 s | 33.97 s | −18.6% |
+| Accepted checkout/s | 1,438.50 | 1,766.37 | +22.8% |
+| Checkout p95 | 157.07 ms | 105.20 ms | −33.0% |
+| Whole-iteration p95 | 159 ms | 107 ms | −32.7% |
+| Final commits inside active window | 54,936 | 51,957 | — |
+| Final confirmed/s during active window | 1,317.09 | 1,529.59 | +16.1% |
+| Final confirmed/s including drain | 1,279.20 | 1,537.40 | +20.2% |
+| Time from last attempt to last confirmed commit | 5.19 s | 5.06 s | −2.6% |
+| Notifier database commits | 59,164 | 9,879 | −83.3% |
+| Catalog row updates | 80,360 | 2,553 | −96.8% |
+
+Both runs accepted and fully confirmed 60,000 unique orders; no 429, dropped
+iterations, unexpected errors, oversell, held stock, ownership/quantity/amount
+mismatch or orphan capture. Baseline run bench-1798215988968; candidate
+bench-1798216248787. The final active interval exceeds 30 seconds in both
+arms. This does not demonstrate the open 3,000 fully confirmed/s target.
+
+Full-path festival workloads fetched the catalog, reserved and checked out
+2,000 intended purchases across 20 stores × 20 products × 5 units with
+64 VUs. A first baseline attempt aborted **before timed load** on a seed 429.
+The script was changed to retry explicit setup 429 once (never an ambiguous
+seed write) and both measured arms used that setup. The first matched burst
+was inconclusive: baseline 1,964 accepted, 398/s, 36 shed, full iteration p95
+333 ms; candidate 1,990 accepted, 308/s, 10 shed, full iteration p95 507 ms.
+Both had 0.10% unexpected error samples and failed that threshold; all accepted
+orders confirmed with no oversell or orphan capture.
+
+At a moderate fixed 100 attempts/s, both the candidate and the baseline
+accepted/confirmed all 2,000, with zero drops, shedding or unexpected errors.
+Whole-iteration p95 improved from 55.1 to 25 ms; final operation p95 from
+20.03 to 11.16 ms; catalog p95 from 6.75 to 3.89 ms. Confirmations inside
+the same active window were 85.30/s vs 85.49/s, and full rates including
+mock payment delay were 81.16/s vs 80.28/s. These runs used new SKUs on the
+same isolated database and reversed A/B order.
+
+A second saturated festival repeat, in reverse A/B order with per-path
+timings, had different results: the candidate accepted all 2,000 at
+538.79/s, no shedding or errors; baseline accepted 1,998 at 334.95/s,
+one shed and one unexpected sample. Whole-iteration p95 was 569.15 ms
+baseline and 215.05 ms candidate. Reserve was the dominant p95
+(254.97 vs 143.62 ms); checkout (81.39 vs 70.11 ms) and catalog
+(50.99 vs 49.92 ms) were lower. The wide spread between these short burst
+repeats prevents a blanket claim about festival saturation capacity. An
+additional experimental combined Redis flash-cache/FIFO queue script passed
+the ledger audit but achieved 364.23/s with reserve p95 214.76 ms;
+it was reverted. Stock and admission policy are unchanged in the final
+candidate.
+
+The [local raw evidence](loadtest/results/windows-settlement-20261225.json)
+contains k6 summary data, exact confirmed commit bins, observed backlog,
+ledger audit and aggregate database and CPU profiling for the intermediate
+and final runs. Failed runs are preserved. To reproduce checkout commit
+metrics immediately after draining an isolated sale with
+`track_commit_timestamp=on`, use the same `RUN_ID`, scenario start and end
+from k6; run the new `loadtest/settlement.sh` script inside PostgreSQL:
+
+```sh
+# Use a clean, local test-only Compose project. Never use a production hostname.
+docker compose run --rm -T k6 run -q -e BASE=http://gateway -e MODE=checkout   -e RUN_ID=bench-1798216248787 -e N=60000 -e VUS=80 -e RATE=0 /tests/sale.ts
+# Substitute the actual new run ID/start/end printed in that k6 summary:
+docker compose exec -T postgres sh -s -- bench-1798216248787 1798216348.562 1798216382.53   < loadtest/settlement.sh
+docker compose exec -T postgres sh -s -- bench-1798216248787 60000 < loadtest/reconcile.sh
+```
+
+Use fresh run IDs rather than replaying the example ID. Check that every
+terminal row has a recorded commit timestamp; missing or modified row
+versions cannot establish exact timing. Record errors, drops, settlement
+backlog and CPU/I/O as well as throughput. Short control runs show substantial
+timing variance on a shared laptop; repeat and use the existing dedicated
+generator on a comparable isolated backend before claiming production speed.
+
+#### Verification
+
+Reproduced the existing CI gates locally in Docker: Ruff and formatting
+(78 files), Pyright (0 errors/0 warnings), 14 unit/property tests and two
+Testcontainers integration tests passed. Both new tests preserve the actual
+batch semantics, including nullable expiry order IDs, duplicate notification
+event IDs, stale stock versions, replayed sales, all-null sale arrays on
+reservation-only groups and same-version flash adjustments. The Go image,
+unchanged from the baseline after rejecting both candidate Go rewrites,
+built and ran its unit tests. All six Python image import and console-script
+checks passed. The pinned Gitleaks v8.30.1 reported no leaks in 52 Git commits
+or the generated patch. No remote CI run was started.
+
+The full local Docker flow passed 10 of 11 tests (including the normal
+120-second hold expiry). Correlated logging initially failed because the
+measurement-only internal network suppressed the host Vector port.
+Pointing the **temporary checkout logging driver** directly at the isolated
+Vector address made the exact monitoring test pass; no service code or
+production configuration change was necessary. All 11 local cases were
+thus verified across the full run and targeted monitoring retry.
+Gateway tests exercised the Go admission route: six passed, four private
+network-only cases skipped. Supplementary gateway hold-expiry (3-second
+test TTL), forced-decline and 3-second payment-window/30-second callback
+refund tests each passed. Normal temporary settings were restored.
+The new settlement helper independently matched the final 60,000-order
+candidate's exact final-commit counts.
+
+#### OCI candidate review
+
+External k6 ran the same 60,000 pre-reserved checkout workload at 80 VUs on the original OCI backend and dedicated generator. Workers stayed on CPUs 6–7. Both versions used synchronous commit, open_datasync, 3 GB shared buffers and PostgreSQL commit timestamp tracking. The review compared sequential runs on the existing database, so cache and data size can affect the results.
+
+| Run | Accepted/s | Checkout p95 ms | Active confirmed/s | Full confirmed/s | Drain s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline 1798226565287 | 3,315.65 | 33.80 | 603.45 | 1,548.83 | 20.64 |
+| Candidate 1798226728531 | 3,364.74 | 33.72 | 521.14 | 1,309.84 | 27.98 |
+| Candidate repeat 1798226850277 | 3,452.64 | 32.94 | 457.88 | 1,500.04 | 22.62 |
+
+All three runs accepted all 60,000 attempts with zero drops, shedding, unexpected errors, mismatches or oversell. The ledger audit matched every order to its reservation and captured amount. Both candidate runs projected all 60,000 sales. Five selected public regression tests passed after deployment. The candidate improved checkout acceptance slightly in these runs, while final confirmation throughput stayed below the baseline. The batched services remain deployed following the safety review. The 3,000 fully confirmed orders/s objective remains open. Raw evidence and final commit counts are in [OCI settlement review](loadtest/results/oci-settlement-review.json).

@@ -71,6 +71,45 @@ async def project(db: Database, envelope, rest=()):
                 envelope.aggregate_version,
             )
         elif isinstance(data, InventoryEventData):
+            rows = [stock_args(envelope), *(stock_args(item) for item in rest)]
+            # Within the atomic batch, intermediate stock versions are not visible.
+            # Preserve the first snapshot at an equal version, and keep every
+            # confirmed sale even when its stock snapshot is stale.
+            if len(rows) > 1 and all(row[4] is None for row in rows):
+                stores, products, available, versions, _, sales, quantities, times = zip(
+                    *rows, strict=True
+                )
+                await conn.execute(
+                    """WITH incoming AS (
+                         SELECT * FROM unnest($1::text[], $2::text[], $3::int[],
+                           $4::bigint[], $5::uuid[], $6::int[], $7::timestamptz[])
+                           WITH ORDINALITY AS e(store_id,product_id,available,version,
+                             reservation_id,qty,sold_at,ordinal)
+                       ), sold AS (
+                         INSERT INTO sales
+                         SELECT reservation_id,store_id,product_id,qty,sold_at
+                         FROM incoming WHERE reservation_id IS NOT NULL ORDER BY ordinal
+                         ON CONFLICT DO NOTHING
+                       ), latest AS (
+                         SELECT DISTINCT ON (store_id,product_id)
+                           store_id,product_id,available,version
+                         FROM incoming ORDER BY store_id,product_id,version DESC,ordinal
+                       )
+                       INSERT INTO stock
+                       SELECT store_id,product_id,available,version,false FROM latest
+                       ORDER BY store_id,product_id
+                       ON CONFLICT(store_id,product_id) DO UPDATE SET
+                         available=excluded.available,version=excluded.version
+                       WHERE stock.version<excluded.version""",
+                    stores,
+                    products,
+                    available,
+                    versions,
+                    sales,
+                    quantities,
+                    times,
+                )
+                return
             # Reseed releases and stock.adjusted may share the same version.
             await conn.executemany(
                 """WITH sold AS (
@@ -84,7 +123,7 @@ async def project(db: Database, envelope, rest=()):
                    WHERE stock.version<excluded.version OR
                      (stock.version=excluded.version AND $5 IS NOT NULL
                       AND stock.is_flash<>$5)""",
-                [stock_args(envelope), *(stock_args(item) for item in rest)],
+                rows,
             )
 
 

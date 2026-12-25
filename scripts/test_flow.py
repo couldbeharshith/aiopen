@@ -152,6 +152,7 @@ async def test_mixed_quantity_checkout(client):
 
     ids = await asyncio.gather(*(buy(u, q) for u, q in zip(buyers, quantities, strict=True)))
     assert len(set(ids)) == len(buyers)
+    counts = {}
     for _ in range(100):
         counts = await stats(client, sku)
         if counts["confirmed"] == stock:

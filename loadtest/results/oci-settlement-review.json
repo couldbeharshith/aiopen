@@ -1,0 +1,662 @@
+{
+  "base_commit": "c59532b",
+  "environment": "OCI E5.Flex 4 OCPU, 16GB RAM; separate 2 OCPU OCI load generator; public HTTPS; same 6-7 worker affinity; 3GB shared buffers; open_datasync; synchronous commit and track_commit_timestamp on",
+  "limitations": "Sequential runs on the existing database with evolving cache and data size. One baseline and two candidate repeats. Active confirmation rate includes mock payment delay. Full rate measures from scenario start to last terminal checkout commit.",
+  "runs": [
+    {
+      "variant": "baseline",
+      "k6": {
+        "run": "bench-1798226565287",
+        "start_epoch_s": 1798226615.247,
+        "end_epoch_s": 1798226633.343,
+        "active_seconds": 18.096,
+        "mode": "checkout",
+        "stores": 1,
+        "products": 1,
+        "stock": 60000,
+        "vus": 80,
+        "rate": 0,
+        "attempted": 60000,
+        "dropped": 0,
+        "accepted": 60000,
+        "attempted_rps": 3315.649867374005,
+        "accepted_rps": 3315.649867374005,
+        "attempt_p95_ms": 34,
+        "checkout_p95_ms": 33.7964321,
+        "operation_p95_ms": 33.7964321,
+        "sold_out": 0,
+        "shed": 0,
+        "unexpected_error_rate": 0,
+        "held": 0,
+        "confirmed": 60000,
+        "oversell": 0,
+        "mismatches": 0
+      },
+      "settlement": {
+        "confirmed": 60000,
+        "known_commit_timestamps": 60000,
+        "active_seconds": 18.09599995613098,
+        "active_confirmed": 10920,
+        "active_confirmed_rps": 603.4482773249715,
+        "first_confirm_epoch_s": 1798226616.275082,
+        "last_confirm_epoch_s": 1798226653.985893,
+        "drain_s": 20.642893075942993,
+        "full_confirmed_rps": 1548.8310404306812
+      },
+      "commit_bins": [
+        {
+          "epoch_second": 1798226616,
+          "commits": 79
+        },
+        {
+          "epoch_second": 1798226617,
+          "commits": 431
+        },
+        {
+          "epoch_second": 1798226618,
+          "commits": 671
+        },
+        {
+          "epoch_second": 1798226619,
+          "commits": 1053
+        },
+        {
+          "epoch_second": 1798226620,
+          "commits": 576
+        },
+        {
+          "epoch_second": 1798226621,
+          "commits": 576
+        },
+        {
+          "epoch_second": 1798226622,
+          "commits": 576
+        },
+        {
+          "epoch_second": 1798226623,
+          "commits": 928
+        },
+        {
+          "epoch_second": 1798226624,
+          "commits": 821
+        },
+        {
+          "epoch_second": 1798226625,
+          "commits": 932
+        },
+        {
+          "epoch_second": 1798226626,
+          "commits": 529
+        },
+        {
+          "epoch_second": 1798226627,
+          "commits": 529
+        },
+        {
+          "epoch_second": 1798226628,
+          "commits": 680
+        },
+        {
+          "epoch_second": 1798226629,
+          "commits": 480
+        },
+        {
+          "epoch_second": 1798226630,
+          "commits": 750
+        },
+        {
+          "epoch_second": 1798226631,
+          "commits": 480
+        },
+        {
+          "epoch_second": 1798226632,
+          "commits": 699
+        },
+        {
+          "epoch_second": 1798226633,
+          "commits": 608
+        },
+        {
+          "epoch_second": 1798226634,
+          "commits": 672
+        },
+        {
+          "epoch_second": 1798226635,
+          "commits": 1248
+        },
+        {
+          "epoch_second": 1798226636,
+          "commits": 3348
+        },
+        {
+          "epoch_second": 1798226637,
+          "commits": 2784
+        },
+        {
+          "epoch_second": 1798226638,
+          "commits": 2496
+        },
+        {
+          "epoch_second": 1798226639,
+          "commits": 2496
+        },
+        {
+          "epoch_second": 1798226640,
+          "commits": 2569
+        },
+        {
+          "epoch_second": 1798226641,
+          "commits": 1344
+        },
+        {
+          "epoch_second": 1798226642,
+          "commits": 1152
+        },
+        {
+          "epoch_second": 1798226643,
+          "commits": 1504
+        },
+        {
+          "epoch_second": 1798226644,
+          "commits": 2688
+        },
+        {
+          "epoch_second": 1798226645,
+          "commits": 2848
+        },
+        {
+          "epoch_second": 1798226646,
+          "commits": 2848
+        },
+        {
+          "epoch_second": 1798226647,
+          "commits": 2212
+        },
+        {
+          "epoch_second": 1798226648,
+          "commits": 2688
+        },
+        {
+          "epoch_second": 1798226649,
+          "commits": 2016
+        },
+        {
+          "epoch_second": 1798226650,
+          "commits": 3660
+        },
+        {
+          "epoch_second": 1798226651,
+          "commits": 4192
+        },
+        {
+          "epoch_second": 1798226652,
+          "commits": 3520
+        },
+        {
+          "epoch_second": 1798226653,
+          "commits": 2317
+        }
+      ],
+      "inventory": {
+        "skus": 1,
+        "seeded": 60000,
+        "available": 0,
+        "held": 0,
+        "confirmed": 60000,
+        "oversold": 0,
+        "mismatches": 0
+      },
+      "ledger_reconciled": true
+    },
+    {
+      "variant": "candidate",
+      "k6": {
+        "run": "bench-1798226728531",
+        "start_epoch_s": 1798226779.361,
+        "end_epoch_s": 1798226797.193,
+        "active_seconds": 17.832,
+        "mode": "checkout",
+        "stores": 1,
+        "products": 1,
+        "stock": 60000,
+        "vus": 80,
+        "rate": 0,
+        "attempted": 60000,
+        "dropped": 0,
+        "accepted": 60000,
+        "attempted_rps": 3364.737550471063,
+        "accepted_rps": 3364.737550471063,
+        "attempt_p95_ms": 34,
+        "checkout_p95_ms": 33.720457599999996,
+        "operation_p95_ms": 33.720457599999996,
+        "sold_out": 0,
+        "shed": 0,
+        "unexpected_error_rate": 0,
+        "held": 0,
+        "confirmed": 60000,
+        "oversell": 0,
+        "mismatches": 0
+      },
+      "settlement": {
+        "confirmed": 60000,
+        "known_commit_timestamps": 60000,
+        "active_seconds": 17.832000017166138,
+        "active_confirmed": 9293,
+        "active_confirmed_rps": 521.1417671071113,
+        "first_confirm_epoch_s": 1798226780.673948,
+        "last_confirm_epoch_s": 1798226825.1681,
+        "drain_s": 27.97510004043579,
+        "full_confirmed_rps": 1309.840612580815
+      },
+      "commit_bins": [
+        {
+          "epoch_second": 1798226780,
+          "commits": 24
+        },
+        {
+          "epoch_second": 1798226781,
+          "commits": 279
+        },
+        {
+          "epoch_second": 1798226782,
+          "commits": 397
+        },
+        {
+          "epoch_second": 1798226783,
+          "commits": 365
+        },
+        {
+          "epoch_second": 1798226784,
+          "commits": 384
+        },
+        {
+          "epoch_second": 1798226785,
+          "commits": 576
+        },
+        {
+          "epoch_second": 1798226786,
+          "commits": 704
+        },
+        {
+          "epoch_second": 1798226787,
+          "commits": 658
+        },
+        {
+          "epoch_second": 1798226788,
+          "commits": 672
+        },
+        {
+          "epoch_second": 1798226789,
+          "commits": 768
+        },
+        {
+          "epoch_second": 1798226790,
+          "commits": 672
+        },
+        {
+          "epoch_second": 1798226791,
+          "commits": 480
+        },
+        {
+          "epoch_second": 1798226792,
+          "commits": 960
+        },
+        {
+          "epoch_second": 1798226793,
+          "commits": 1137
+        },
+        {
+          "epoch_second": 1798226794,
+          "commits": 414
+        },
+        {
+          "epoch_second": 1798226795,
+          "commits": 316
+        },
+        {
+          "epoch_second": 1798226796,
+          "commits": 487
+        },
+        {
+          "epoch_second": 1798226797,
+          "commits": 585
+        },
+        {
+          "epoch_second": 1798226798,
+          "commits": 742
+        },
+        {
+          "epoch_second": 1798226799,
+          "commits": 448
+        },
+        {
+          "epoch_second": 1798226800,
+          "commits": 448
+        },
+        {
+          "epoch_second": 1798226801,
+          "commits": 640
+        },
+        {
+          "epoch_second": 1798226802,
+          "commits": 576
+        },
+        {
+          "epoch_second": 1798226803,
+          "commits": 631
+        },
+        {
+          "epoch_second": 1798226804,
+          "commits": 777
+        },
+        {
+          "epoch_second": 1798226805,
+          "commits": 1071
+        },
+        {
+          "epoch_second": 1798226806,
+          "commits": 1169
+        },
+        {
+          "epoch_second": 1798226807,
+          "commits": 1032
+        },
+        {
+          "epoch_second": 1798226808,
+          "commits": 850
+        },
+        {
+          "epoch_second": 1798226809,
+          "commits": 1016
+        },
+        {
+          "epoch_second": 1798226810,
+          "commits": 762
+        },
+        {
+          "epoch_second": 1798226811,
+          "commits": 2112
+        },
+        {
+          "epoch_second": 1798226812,
+          "commits": 2400
+        },
+        {
+          "epoch_second": 1798226813,
+          "commits": 2496
+        },
+        {
+          "epoch_second": 1798226814,
+          "commits": 2208
+        },
+        {
+          "epoch_second": 1798226815,
+          "commits": 2496
+        },
+        {
+          "epoch_second": 1798226816,
+          "commits": 2688
+        },
+        {
+          "epoch_second": 1798226817,
+          "commits": 2784
+        },
+        {
+          "epoch_second": 1798226818,
+          "commits": 2976
+        },
+        {
+          "epoch_second": 1798226819,
+          "commits": 2976
+        },
+        {
+          "epoch_second": 1798226820,
+          "commits": 2976
+        },
+        {
+          "epoch_second": 1798226821,
+          "commits": 3072
+        },
+        {
+          "epoch_second": 1798226822,
+          "commits": 2784
+        },
+        {
+          "epoch_second": 1798226823,
+          "commits": 3481
+        },
+        {
+          "epoch_second": 1798226824,
+          "commits": 4000
+        },
+        {
+          "epoch_second": 1798226825,
+          "commits": 511
+        }
+      ],
+      "inventory": {
+        "skus": 1,
+        "seeded": 60000,
+        "available": 0,
+        "held": 0,
+        "confirmed": 60000,
+        "oversold": 0,
+        "mismatches": 0
+      },
+      "ledger_reconciled": true
+    },
+    {
+      "variant": "candidate-repeat",
+      "k6": {
+        "run": "bench-1798226850277",
+        "start_epoch_s": 1798226902.734,
+        "end_epoch_s": 1798226920.112,
+        "active_seconds": 17.378,
+        "mode": "checkout",
+        "stores": 1,
+        "products": 1,
+        "stock": 60000,
+        "vus": 80,
+        "rate": 0,
+        "attempted": 60000,
+        "dropped": 0,
+        "accepted": 60000,
+        "attempted_rps": 3452.6412705719877,
+        "accepted_rps": 3452.6412705719877,
+        "attempt_p95_ms": 33,
+        "checkout_p95_ms": 32.941186599999995,
+        "operation_p95_ms": 32.941186599999995,
+        "sold_out": 0,
+        "shed": 0,
+        "unexpected_error_rate": 0,
+        "held": 0,
+        "confirmed": 60000,
+        "oversell": 0,
+        "mismatches": 0
+      },
+      "settlement": {
+        "confirmed": 60000,
+        "known_commit_timestamps": 60000,
+        "active_seconds": 17.378000020980835,
+        "active_confirmed": 7957,
+        "active_confirmed_rps": 457.877775946216,
+        "first_confirm_epoch_s": 1798226903.735294,
+        "last_confirm_epoch_s": 1798226942.732972,
+        "drain_s": 22.62097191810608,
+        "full_confirmed_rps": 1500.0385532751186
+      },
+      "commit_bins": [
+        {
+          "epoch_second": 1798226903,
+          "commits": 18
+        },
+        {
+          "epoch_second": 1798226904,
+          "commits": 376
+        },
+        {
+          "epoch_second": 1798226905,
+          "commits": 375
+        },
+        {
+          "epoch_second": 1798226906,
+          "commits": 572
+        },
+        {
+          "epoch_second": 1798226907,
+          "commits": 480
+        },
+        {
+          "epoch_second": 1798226908,
+          "commits": 288
+        },
+        {
+          "epoch_second": 1798226909,
+          "commits": 861
+        },
+        {
+          "epoch_second": 1798226910,
+          "commits": 416
+        },
+        {
+          "epoch_second": 1798226911,
+          "commits": 403
+        },
+        {
+          "epoch_second": 1798226912,
+          "commits": 365
+        },
+        {
+          "epoch_second": 1798226913,
+          "commits": 192
+        },
+        {
+          "epoch_second": 1798226914,
+          "commits": 480
+        },
+        {
+          "epoch_second": 1798226915,
+          "commits": 384
+        },
+        {
+          "epoch_second": 1798226916,
+          "commits": 320
+        },
+        {
+          "epoch_second": 1798226917,
+          "commits": 1056
+        },
+        {
+          "epoch_second": 1798226918,
+          "commits": 699
+        },
+        {
+          "epoch_second": 1798226919,
+          "commits": 672
+        },
+        {
+          "epoch_second": 1798226920,
+          "commits": 1632
+        },
+        {
+          "epoch_second": 1798226921,
+          "commits": 1632
+        },
+        {
+          "epoch_second": 1798226922,
+          "commits": 864
+        },
+        {
+          "epoch_second": 1798226923,
+          "commits": 1536
+        },
+        {
+          "epoch_second": 1798226924,
+          "commits": 1637
+        },
+        {
+          "epoch_second": 1798226925,
+          "commits": 1824
+        },
+        {
+          "epoch_second": 1798226926,
+          "commits": 1920
+        },
+        {
+          "epoch_second": 1798226927,
+          "commits": 2208
+        },
+        {
+          "epoch_second": 1798226928,
+          "commits": 1920
+        },
+        {
+          "epoch_second": 1798226929,
+          "commits": 864
+        },
+        {
+          "epoch_second": 1798226930,
+          "commits": 1536
+        },
+        {
+          "epoch_second": 1798226931,
+          "commits": 3648
+        },
+        {
+          "epoch_second": 1798226932,
+          "commits": 3348
+        },
+        {
+          "epoch_second": 1798226933,
+          "commits": 3960
+        },
+        {
+          "epoch_second": 1798226934,
+          "commits": 192
+        },
+        {
+          "epoch_second": 1798226935,
+          "commits": 1544
+        },
+        {
+          "epoch_second": 1798226936,
+          "commits": 3168
+        },
+        {
+          "epoch_second": 1798226937,
+          "commits": 3360
+        },
+        {
+          "epoch_second": 1798226938,
+          "commits": 3168
+        },
+        {
+          "epoch_second": 1798226939,
+          "commits": 4128
+        },
+        {
+          "epoch_second": 1798226940,
+          "commits": 3360
+        },
+        {
+          "epoch_second": 1798226941,
+          "commits": 2496
+        },
+        {
+          "epoch_second": 1798226942,
+          "commits": 2098
+        }
+      ],
+      "inventory": {
+        "skus": 1,
+        "seeded": 60000,
+        "available": 0,
+        "held": 0,
+        "confirmed": 60000,
+        "oversold": 0,
+        "mismatches": 0
+      },
+      "ledger_reconciled": true
+    }
+  ]
+}

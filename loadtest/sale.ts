@@ -20,18 +20,24 @@ if (!["smoke", "hammer", "checkout", "festival"].includes(mode) ||
   throw Error("Choose a valid MODE and positive sizes. RATE must divide N.");
 }
 
+const runId = __ENV.RUN_ID || "";
+if (runId && !/^bench-[0-9]{13}$/.test(runId)) throw Error("Invalid RUN_ID");
+const saleStart = new Trend("sale_start_epoch_ms");
 const attempted = new Counter("attempted");
 const accepted = new Counter("accepted");
 const shed = new Counter("shed");
 const sold = new Counter("sold_out");
 const errors = new Rate("unexpected_errors");
 const latency = new Trend("operation_ms", true);
+const attemptLatency = new Trend("attempt_ms", true);
 const elapsed = new Trend("sale_elapsed_ms", true);
 const oversell = new Counter("oversell");
 const mismatch = new Counter("mismatches");
 const reserved = new Counter("held");
 const confirmed = new Counter("confirmed");
 const reads = new Trend("listing_ms", true);
+const reserveLatency = new Trend("reserve_ms", true);
+const checkoutLatency = new Trend("checkout_ms", true);
 
 export const options = {
   scenarios: {
@@ -78,14 +84,21 @@ function batches(count: number, make, consume) {
 }
 
 export function setup() {
-  const run = "bench-" + Date.now();
+  const run = runId || "bench-" + Date.now();
   const tokens: string[] = [];
   const reservations: string[] = [];
-  batches(stores * products, i => [
+  const seedRequest = i => [
     "POST", base + "/api/eval/setup",
     JSON.stringify({ ...sku(run, i), stock, users: i ? 0 : Math.min(n, 1000), flash: festival }),
     params("seed"),
-  ], (response, i) => {
+  ];
+  batches(stores * products, seedRequest, (response, i) => {
+    if (response.status === 429) {
+      // Retry only an explicit admission rejection; never retry an ambiguous seed write.
+      console.warn("Setup seed 429 at SKU " + i + ", retrying once");
+      sleep(Number(response.headers["Retry-After"] || 1));
+      response = http.batch([seedRequest(i)])[0];
+    }
     if (response.status !== 200) throw Error("seed " + response.status);
     if (!i) for (const user of response.json().users) tokens.push(user.token);
   });
@@ -125,7 +138,9 @@ export function setup() {
 export default function(data) {
   const i = exec.scenario.iterationInTest;
   if (i >= n) return;
+  saleStart.add(exec.scenario.startTime);
   attempted.add(1);
+  const iterationStart = Date.now();
   const item = sku(data.run, i);
   const token = data.tokens[i % data.tokens.length];
   const offset = (i % 128) * 36;
@@ -139,12 +154,15 @@ export default function(data) {
   if (!reservation) {
     response = http.post(base + "/api/cart/reserve", JSON.stringify({ ...item, qty: 1 }),
                          params("reserve", token));
+    reserveLatency.add(response.timings.duration);
     if (response.status === 201) reservation = response.json().reservation_id;
   }
   if (reservation && mode !== "hammer") {
     response = http.post(checkout + "/api/checkout", JSON.stringify({ reservation_id: reservation }),
                          params("checkout", token, reservation));
+    checkoutLatency.add(response.timings.duration);
   }
+  attemptLatency.add(Date.now() - iterationStart);
   elapsed.add(Date.now() - exec.scenario.startTime);
   latency.add(response.timings.duration);
   const ok = response.status === 201 && (mode === "hammer"
@@ -190,9 +208,15 @@ export function handleSummary(data) {
   const count = name => metric(name).count || 0;
   const seconds = metric("sale_elapsed_ms").max / 1000;
   const result = {
+    run: runId || undefined,
+    start_epoch_s: metric("sale_start_epoch_ms").min / 1000,
+    end_epoch_s: metric("sale_start_epoch_ms").min / 1000 + seconds,
+    active_seconds: seconds,
     mode, stores, products, stock, vus, rate, attempted: count("attempted"),
     dropped: count("dropped_iterations"), accepted: count("accepted"),
     attempted_rps: count("attempted") / seconds, accepted_rps: count("accepted") / seconds,
+    attempt_p95_ms: metric("attempt_ms")["p(95)"],
+    reserve_p95_ms: metric("reserve_ms")["p(95)"], checkout_p95_ms: metric("checkout_ms")["p(95)"],
     operation_p95_ms: metric("operation_ms")["p(95)"], catalog_p95_ms: metric("listing_ms")["p(95)"],
     sold_out: count("sold_out"), shed: count("shed"), unexpected_error_rate: metric("unexpected_errors").rate,
     held: count("held"), confirmed: count("confirmed"),
