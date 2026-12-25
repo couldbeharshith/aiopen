@@ -70,3 +70,5 @@ OCI verification for 0d50119. Public festival completed all 50,000 at 77/s, slow
 Dec 25 follow-up. Use OCI for Docker builds and k6. Keep the laptop load light. Four checkout API replicas, checkout worker pools capped at 12 and catalog pools at 10 per process. uv excludes services/attach. Confirm saga version and outbox guards when changing the CTEs. Reconcile using loadtest/reconcile.sh.
 
 Dec 25 settlement pass. Apply inventory migration 20261225000100 with dbmate before benchmarking. Keep the primary-key lock independent of expiry predicates. Signed callback arrays and ordered partition groups retain single-event fallback. On reboot check Prometheus is running as well as API readiness. Keep saga and consumer retry tests in Docker. See the PostgreSQL section in ARCHITECTURE.md for the 3,000/s shortfall.
+
+Dedicated OCI k6 host verified Dec 25. Docker and grafana/k6:1.3.0 are installed. Only sale.ts is needed on the generator. Use the public hostname without a Docker hostname override. Keep load off the laptop. Check todo.md for run IDs and reconcile on the backend.

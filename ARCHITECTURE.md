@@ -319,3 +319,15 @@ Consumers can process up to 32 consecutive matching messages on one partition. T
 At 500/s for 30 seconds, the largest sampled CONFIRMING count fell from 5,784 to 205 after grouping inventory, checkout and catalog work. The final run confirmed all 15,000 with 21.5 ms checkout p95. Samples were roughly three seconds apart. PostgreSQL synchronous commit remained enabled. A separate two-second 3,000/s target with 256 VUs failed. k6 reported 4,080 dropped iterations, 1,976 attempts, 37 shed and 1,939 confirmed. Generator and backend shared eight vCPUs.
 
 With the grouped catalog projector, the final 6,000-order burst reached 1,053 accepted/s at 118 ms p95. This ran during a prior test's hold-expiry polling. The 750/s attempts over 30 seconds delivered 745.8/s at 64 VUs and 746.6/s at 128 VUs. All 22,386 and 22,406 attempted checkouts respectively confirmed, with zero API shedding or oversell. Both failed the no-drop threshold. The load generator reported 115 and 95 dropped iterations. These are k6 counters, reported independently of the scripted N cap. All tests use pre-reserved stock and the same VM for generation and serving.
+
+## Dedicated OCI load generator · Dec 25 IST
+
+A second AMD VM with four logical CPUs and 10 GB RAM ran Docker k6 1.3.0 against the public HTTPS endpoint on build 69bb90b. The backend stayed on the original eight-vCPU VM. Setup reserved one SKU before the timed checkout stage.
+
+| Workload | Accepted/s | p95 | Attempted | Confirmed | Shed | k6 dropped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 VUs, 6,000 burst | 1,215 | 112 ms | 6,000 | 6,000 | 0 | 0 |
+| 128 VUs, 750/s for 30 s | 742 | 60 ms | 22,256 | 22,256 | 0 | 244 |
+| 256 VUs, 3,000/s for 2 s | 1,024 | 329 ms | 2,359 | 2,239 | 120 | 3,645 |
+
+Both paced tests failed the no-drop threshold. k6 reports dropped iterations separately from the script's capped attempt counter. No unexpected errors or oversell were observed. Moving the generator improved the short burst versus 1,053/s colocated. The high-rate run exhausted its virtual users, so it cannot establish performance at 3,000 delivered requests/s.

@@ -141,3 +141,5 @@ Use the colocated command above with VUS=64. Baseline bench-1798139287890, four 
 For a quiet-period test, analyze reservations while the isolated benchmark workload has no active holds. Compare pg_stat_user_indexes.idx_tup_read for reservations_due and reservations_pkey before and after the run. Avoid resets of shared statistics.
 
 Final 6,000-order burst bench-1798195095479. At N=22500 RATE=750 use bench-1798194977424 with 64 VUs and 22386 accepted, bench-1798195037011 with 128 VUs and 22406 accepted. Both missed the no-drop threshold. The next measurement should use a separate generator in the same region.
+
+Dec 25 dedicated generator. Run the checkout command from the generator using the public BASE and mount "$PWD/sale.ts:/tests/sale.ts:ro". Burst bench-1798199420144 used N=6000 VUS=64. Paced bench-1798199447950 used N=22500 VUS=128 RATE=750. Stress bench-1798199510342 used N=6000 VUS=256 RATE=3000. Reconcile on the backend with 6000, 22256 and 2239 accepted respectively. Both paced runs dropped iterations.
