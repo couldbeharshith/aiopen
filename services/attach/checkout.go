@@ -237,7 +237,7 @@ func (c *checkout) handle(w http.ResponseWriter, r *http.Request) {
 		fail(422, "VALIDATION_FAILED")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 7*time.Second)
 	defer cancel()
 	keys := []string{"ip:/api/checkout:" + r.Header.Get("X-Real-IP"), "user:/api/checkout:" + user.String()}
 	wait, err := c.rate.Run(ctx, c.cache, keys, c.limits...).Int()
@@ -328,6 +328,9 @@ func newWriters(db *pgxpool.Pool) writers {
 type writer chan statement
 
 func (w writer) submit(ctx context.Context, queue func(*pgx.Batch)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	job := statement{queue, make(chan error, 1)}
 	select {
 	case w <- job:
@@ -350,7 +353,7 @@ func newWriter(db *pgxpool.Pool) writer {
 			for _, j := range jobs {
 				j.queue(&b)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			err := db.SendBatch(ctx, &b).Close()
 			cancel()
 			for _, j := range jobs {

@@ -1,5 +1,12 @@
+{
+	servers {
+		protocols {$GATEWAY_PROTOCOLS:h1 h2 h3}
+	}
+}
+
 {$SITE_ADDRESS::80} {
-	encode zstd gzip
+	@reads method GET
+	encode @reads zstd gzip
 	header {
 		-Server
 		X-Content-Type-Options nosniff

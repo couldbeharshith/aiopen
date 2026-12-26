@@ -201,7 +201,7 @@ func main() {
 			w.WriteHeader(503)
 		}
 	})
-	srv := http.Server{Addr: ":8000", Handler: mux, ReadTimeout: 3 * time.Second, WriteTimeout: 4 * time.Second, IdleTimeout: 60 * time.Second}
+	srv := http.Server{Addr: ":8000", Handler: mux, ReadTimeout: 3 * time.Second, WriteTimeout: 13 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {
 		monitor := http.Server{Addr: ":9000", Handler: http.HandlerFunc(s.metrics.serve), ReadHeaderTimeout: 3 * time.Second}
 		panic(monitor.ListenAndServe())

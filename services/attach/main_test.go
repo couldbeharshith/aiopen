@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"io"
@@ -90,5 +91,22 @@ func TestBatchRetryPreservesBindingsAndOrder(t *testing.T) {
 	}
 	if (<-first).Status != 409 || (<-second).Qty != 3 {
 		t.Fatal("result mapped to wrong request")
+	}
+}
+
+func TestCancelledWriterSkipsQueue(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := make(writer, 1)
+	done := make(chan error, 1)
+	go func() { done <- w.submit(ctx, nil) }()
+	select {
+	case err := <-done:
+		if err != context.Canceled {
+			t.Fatal(err)
+		}
+	case job := <-w:
+		job.done <- nil
+		t.Fatal("cancelled request reached the database queue")
 	}
 }

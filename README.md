@@ -2,7 +2,7 @@
 
 A festival drop of 50,000 units across 500 Bengaluru stores. Shoppers can browse 20 products, reserve one, pay through a mock provider and watch the order settle.
 
-**Live payment settlement.** Two 60,000-order bursts on the current OCI configuration accepted 3,049–3,130/s. PostgreSQL recorded 1,095–1,741 confirmations/s during arrivals and 1,817–2,044/s including drain. Every order matched a captured payment and reservation. [Results and limitations](ARCHITECTURE.md#live-settlement-comparison).
+**Live payment settlement.** The latest 108,000-order run accepted 3,160/s, confirmed 2,318/s during arrivals and settled 2,013/s including drain. Every capture matched stock with zero oversell. The 3,000/s paced tests dropped iterations. [PostgreSQL, gateway and checkpoint results](ARCHITECTURE.md#postgresql-and-gateway-profiling).
 
 **Start with the [ten-minute architecture review](ARCHITECTURE.md#ten-minute-review)** for the inventory race, saga, diagram, data model and measurements. [Live store](https://blinkut-aiopen.vercel.app) · [Inventory API](https://harshith-aiopen.duckdns.org/docs/inventory.json) · [Events](https://harshith-aiopen.duckdns.org/docs/events.json)
 

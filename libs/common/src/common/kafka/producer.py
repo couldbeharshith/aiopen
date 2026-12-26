@@ -23,6 +23,7 @@ _QUEUE_FULL_WAIT_S = 0.005
 _log = get_logger("kafka.producer")
 
 type Headers = dict[str, str | bytes | None]
+type Report = tuple[asyncio.Future[float], KafkaError | None, float]
 
 
 def is_fatal(exc: BaseException) -> bool:
@@ -33,13 +34,14 @@ def is_fatal(exc: BaseException) -> bool:
     return isinstance(error, KafkaError) and error.fatal()
 
 
-def _settle(future: asyncio.Future[float], error: KafkaError | None, acked_at: float) -> None:
-    if future.done():
-        return
-    if error is None:
-        future.set_result(acked_at)
-    else:
-        future.set_exception(KafkaException(error))
+def _settle(reports: list[Report]) -> None:
+    for future, error, acked_at in reports:
+        if future.done():
+            continue
+        if error is None:
+            future.set_result(acked_at)
+        else:
+            future.set_exception(KafkaException(error))
 
 
 def _log_client_error(error: KafkaError) -> None:
@@ -67,6 +69,7 @@ class AIOProducer:
                 **overrides,
             }
         )
+        self._reports: list[Report] = []
         self._stopping = threading.Event()
         self._poller = threading.Thread(
             target=self._serve_delivery_reports, name=f"{client_id}-poll", daemon=True
@@ -76,6 +79,11 @@ class AIOProducer:
     def _serve_delivery_reports(self) -> None:
         while not self._stopping.is_set():
             self._producer.poll(_POLL_TIMEOUT_S)
+            # One event loop wakeup per poll. Only this thread polls until close joins it.
+            if self._reports:
+                reports, self._reports = self._reports, []
+                with contextlib.suppress(RuntimeError):
+                    self._loop.call_soon_threadsafe(_settle, reports)
 
     async def produce(
         self,
@@ -91,12 +99,9 @@ class AIOProducer:
         is rejected before enqueueing (for example after a fatal producer error).
         """
         future: asyncio.Future[float] = self._loop.create_future()
-        loop = self._loop
 
         def on_delivery(error: KafkaError | None, _message: object) -> None:
-            acked_at = time.time()
-            with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(_settle, future, error, acked_at)
+            self._reports.append((future, error, time.time()))
 
         kafka_headers: Headers | None = dict(headers) if headers else None
         while True:
@@ -114,6 +119,8 @@ class AIOProducer:
         self._stopping.set()
         await asyncio.to_thread(self._poller.join)
         remaining = await asyncio.to_thread(self._producer.flush, timeout_s)
+        _settle(self._reports)
+        self._reports.clear()
         if remaining:
             _log.warning("kafka.producer_closed_with_pending", pending=remaining)
         await asyncio.to_thread(self._producer.close)

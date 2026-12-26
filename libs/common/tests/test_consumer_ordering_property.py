@@ -176,6 +176,7 @@ class Recorder:
     scenario: Scenario
     planned: dict[tuple[PartitionKey, int], PlannedMessage] = field(init=False)
     partitions: dict[PartitionKey, list[PlannedMessage]] = field(init=False)
+    batches: list[list[int]] = field(default_factory=list)
     calls: defaultdict[PartitionKey, list[int]] = field(default_factory=lambda: defaultdict(list))
     finished: defaultdict[PartitionKey, list[int]] = field(
         default_factory=lambda: defaultdict(list)
@@ -313,12 +314,21 @@ class FakeDeadLetters:
         return delivered
 
 
-async def run_scenario(scenario: Scenario) -> Recorder:
+async def run_scenario(scenario: Scenario, *, batch_failure: bool | None = None) -> Recorder:
     recorder = Recorder(scenario)
+
+    async def batch(group: list[ConsumedEvent]) -> None:
+        recorder.batches.append([event.offset for event in group])
+        if batch_failure:
+            raise RuntimeError("transaction aborted")
+        for event in group:
+            recorder.finish((event.topic, event.partition), event.offset)
+
+    grouped = batch if batch_failure is not None else None
     runner = ConsumerRunner(
         FakeConsumer(recorder),
         name="property-13",
-        subscriptions=[Subscription(SUBSCRIBED_TYPES, recorder.handle)],
+        subscriptions=[Subscription(SUBSCRIBED_TYPES, recorder.handle, batch=grouped)],
         dead_letters=FakeDeadLetters(recorder),
         batch_size=scenario.batch_size,
         poll_timeout_s=POLL_TIMEOUT_S,
@@ -342,6 +352,21 @@ async def run_scenario(scenario: Scenario) -> Recorder:
         await task
     assert recorder.all_stored.is_set(), "the runner did not store every partition's offsets"
     return recorder
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fail", [False, True])
+async def test_batch_spans_unsubscribed_offsets(fail: bool) -> None:
+    messages = [
+        PlannedMessage(CHECKOUT_ORDERS_TOPIC, 0, offset, outcome, (), 0)
+        for offset, outcome in enumerate(("processed", "skipped", "processed", "skipped"))
+    ]
+    result = await run_scenario(Scenario(messages, 4, 4), batch_failure=fail)
+    key = messages[0].key
+    assert not result.violations
+    assert result.batches == [[0, 2]]
+    assert result.calls[key] == ([0, 2] if fail else [])
+    assert result.stored[key][-1] == 4
 
 
 @pytest.mark.property

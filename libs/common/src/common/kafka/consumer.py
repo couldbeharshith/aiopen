@@ -550,11 +550,17 @@ class ConsumerRunner:
         if not route or not route.batch:
             return 0
         group: list[ConsumedEvent] = []
+        skipped = 0
         started = time.perf_counter()
         try:
             for item in islice(worker.queue, 96):
                 headers = message_headers(item)
-                if headers.get("event_type") != kind or not route.matches(headers):
+                # Unsubscribed records need no side effect. Count them only after commit.
+                item_kind = headers.get("event_type", "")
+                if item_kind not in self._routes:
+                    skipped += 1
+                    continue
+                if item_kind != kind or not route.matches(headers):
                     break
                 body = decode_envelope(item.value() or b"")
                 if body.type != kind:
@@ -573,7 +579,9 @@ class ConsumerRunner:
             return 0
         self._observe(worker.topic, started)
         CONSUMER_EVENTS.labels(self.name, worker.topic, "processed").inc(len(group))
-        return len(group)
+        if skipped:
+            CONSUMER_EVENTS.labels(self.name, worker.topic, "skipped").inc(skipped)
+        return len(group) + skipped
 
     async def process(self, worker: _PartitionWorker, message: Message) -> None:
         """Pre-filter, decode and handle one message; returns once its offset may be stored."""

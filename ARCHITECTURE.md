@@ -658,3 +658,44 @@ OCI keeps `SETTLEMENT_CPUS=0-7` and `WORKER_CPUS=6-7`. Both all-CPU trials clear
 The separate hot SKU race admitted exactly 500 of 5,000 reservations and returned 4,500 sold-out responses. [Run IDs, commit counts and ledger checks](loadtest/results/oci-probes-live.json).
 
 Recreating services also refreshed older inventory and checkout API images. The first two rows compare deployments and cannot isolate probe overhead. The wider CPU trials took place after a break on the same live database. These short bursts measure neither steady-state capacity nor a full shopping journey.
+
+## PostgreSQL and gateway profiling
+
+On Dec 26 the original OCI API and generator ran Docker k6 1.3.0 through public HTTPS. Each fixed-count trial used 80 clients, 60,000 pre-reserved orders on one SKU and no arrival pacing. PostgreSQL commit timestamps identify the actual confirmations. [All runs including failed attempts and one-second bins](loadtest/results/oci-gateway-wal.json) use the same settlement and reconciliation scripts as above.
+
+| Trial | Accepted/s | p95 ms | Confirmed/s during arrivals | Settled/s incl. drain |
+|---|---:|---:|---:|---:|
+| Starting deployment | 2,322 | 81.6 | 1,750 | 1,904 |
+| WAL recycling, zero initialization off | 2,228 | 47.8 | 1,976 | 1,874 |
+| Same with HTTP/1.1, 17 errors | 2,298 | 44.7 | 1,765 | 1,917 |
+| HTTP/2, zero initialization on, fdatasync and group commit delay | 2,619 | 46.6 | 1,871 | 2,093 |
+| Include ignored records in notifier batch spans | 2,792 | 41.1 | 1,913 | 2,037 |
+| Switch k6 traffic to HTTP/1.1 | 2,991 | 37.3 | 1,856 | 2,325 |
+| Restore open_datasync and zero commit delay | 2,998 | 36.4 | 2,127 | 2,347 |
+| Limit compression to reads and tune Caddy GC | 3,221 | 35.0 | 1,258 | 2,002 |
+| Raise saga CPU shares to 2,048 | 3,083 | 37.0 | 1,227 | 1,989 |
+| Restore 256 shares and batch relay callbacks | 3,259 | 35.1 | 2,023 | 2,253 |
+
+These sequential trials share database history and checkpoint cycles. The highest drain-inclusive rate came before the last changes. Treat individual differences as observations, especially where the gap is small. The 17 inventory attachment failures left holds that expired and returned all 17 units. The other 59,983 orders matched payments and stock.
+
+- PostgreSQL samples showed writers waiting on WALWrite and WalInitSync. OCI uses `POSTGRES_MIN_WAL_SIZE=8GB` to recycle segments between bursts on its 100 GB volume. The default remains 1 GB. Keep fsync, synchronous commits, WAL zero initialization and open_datasync. Changing WAL allocation alone did not improve settlement.
+- Caddy pprof attributed 33.55% of CPU samples to Syscall6 in the notifier trial. With HTTP/1.1 the share fell to 26.85% and average gateway CPU across four snapshots fell from 1.26 to 0.96 logical cores. Production offers HTTP/1.1 and HTTP/3. HTTP/2 multiplexing is unavailable on this deployment. The k6 tests exercise HTTP/1.1 only after the switch. Caddy compresses GET responses and has a 256 MiB soft Go memory limit.
+- The relay forwards PostgreSQL's UTF-8 JSON directly. One poll wakes asyncio once for multiple delivery reports. Every future keeps its own outcome, so a rejected delivery still stops deletion at the acknowledged prefix. A consumer can batch across unsubscribed entries and only advance past them after success. Failure falls back to ordered single-event handling.
+
+### Paced and longer runs
+
+The 20-second target of 3,000/s with 120 VUs failed in both trials. In the first k6 issued 45,304 requests and reported 14,699 drops. Its profiler build overlapped the workload and the initial gateway profile failed, so this is a diagnostic baseline only. The final trial issued 57,615 with 2,387 dropped iterations. Every issued checkout succeeded. Scheduler counts at the duration boundary differ slightly from exactly 60,000. The final trial confirmed 1,899/s during arrivals and 2,280/s including 5.25 s of drain. Dropped iterations do not count as HTTP errors. All unused reservations expired.
+
+For reproduction run the k6 checkout command above from the dedicated generator with the public base URL, a fresh run ID and `N=60000 VUS=120 RATE=3000`. Run the read-only settlement and reconciliation scripts on the API host after drain. Use the actual accepted count for reconciliation and wait for unattempted holds to expire. For the longer fixed-count run use `N=108000 VUS=80 RATE=0`.
+
+### Checkpoint tail latency
+
+The first unprofiled 108,000-order trial coincided with a checkpoint syncing for 5.945 seconds. PostgreSQL logged statements taking over 2.5 seconds. The gateway returned 107,910 successful checkouts and 90 errors. The ledger contained 107,924 distinct confirmed orders. Fourteen additional orders committed despite an ambiguous HTTP outcome. Retrying must reuse the same reservation and idempotency key. We validated the ledger against the actual committed count and marked the HTTP comparison failed.
+
+To reduce bursts of dirty pages, PostgreSQL now requests writeback after 512 KiB of backend writes and 128 KiB of checkpoint writes. On OCI, reloadable settings were applied with ALTER SYSTEM without restarting PostgreSQL. Reset these overrides when changing the mounted defaults. The production Go ingress allows 3 seconds per attachment attempt, 5 seconds per database batch and 7 seconds for checkout. Once a shared batch starts, a disconnected client cannot cancel writes belonging to other customers. The server allows time for a running batch to finish. These bounds reduce ambiguity but cannot eliminate it when networks or storage fail.
+
+The repeat returned 108,000 successes with 35.2 ms p95 and reconciled every payment. Acceptance was 3,160/s over 34.18 seconds. PostgreSQL confirmed 79,236 during arrivals (2,318/s), then needed another 19.47 seconds to finish (2,013/s including drain). Five consecutive full seconds exceeded 3,000 commits/s. That peak did not persist. No checkpoint completed during this repeat, so it cannot prove the same stall was resolved.
+
+The 30-second paced test at 3,000/s with 160 clients admitted 85,968 orders and k6 reported 4,033 dropped iterations. All issued requests succeeded. The database confirmed 32,198 orders during arrivals (1,073/s) and completed the rest in 18.66 seconds (1,766/s overall). A sample during the burst showed 38,922 orders in CONFIRMING, 9,559 awaiting payment and 29,894 confirmed. This is why we separately tested the inventory and checkout event batch size.
+
+A separate 60,000-order run increased the inventory and checkout consumer limit from 96 to 256 events. It settled 2,081/s including drain versus 2,253/s in the earlier 96-event relay trial. We restored 96. The two trials also differed in checkpoint history and writeback settings.

@@ -104,6 +104,8 @@ services:
       - shared_buffers=${POSTGRES_SHARED_BUFFERS:-6GB}
       - -c
       - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-16GB}
+      - -c
+      - min_wal_size=${POSTGRES_MIN_WAL_SIZE:-1GB}
     environment:
       <<: *db-passwords
       POSTGRES_USER: postgres

@@ -16,11 +16,16 @@ services:
   catalog-projector: *background
   checkout-ingress:
     cpu_shares: 65536
+    environment:
+      INVENTORY_ATTACH_TIMEOUT_MS: "${INGRESS_ATTACH_TIMEOUT_MS:-3000}"
   inventory-attach:
     cpu_shares: 65536
   gateway:
     cpu_shares: 65536
     environment:
+      GATEWAY_PROTOCOLS: "h1 h3"
+      GOGC: "300"
+      GOMEMLIMIT: 256MiB
       SITE_ADDRESS: ${PUBLIC_HOSTNAME:?set DNS hostname}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?set web origin}
     ports: !override

@@ -4,7 +4,6 @@ import time
 from collections.abc import Sequence
 
 import asyncpg
-import orjson
 import xxhash
 from prometheus_client import Gauge, Histogram
 
@@ -21,7 +20,10 @@ _FAILURE_BACKOFF_MAX_S = 2.0
 _BACKLOG_COUNT_INTERVAL_S = 1.0
 
 _TRY_LOCK = "SELECT pg_try_advisory_lock($1)"
-_SELECT = "SELECT id, topic, key, payload, headers, created_at FROM outbox ORDER BY id LIMIT $1"
+# The broker needs UTF-8 JSON. Avoid building a Python object graph just to encode it again.
+_SELECT = """SELECT id, topic, key, convert_to(payload::text, 'UTF8') AS payload,
+                    headers, created_at
+             FROM outbox ORDER BY id LIMIT $1"""
 _DELETE = "DELETE FROM outbox WHERE id = ANY($1::bigint[])"
 _COUNT = "SELECT count(*) FROM outbox"
 
@@ -155,7 +157,7 @@ class OutboxRelay:
             try:
                 delivery = await producer.produce(
                     row["topic"],
-                    orjson.dumps(row["payload"]),
+                    row["payload"],
                     key=row["key"],
                     headers=row["headers"],
                 )
