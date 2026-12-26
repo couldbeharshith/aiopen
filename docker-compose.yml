@@ -1,5 +1,13 @@
 name: blinkut
 
+# Read the same health endpoint and HTTP status without importing urllib in
+# a fresh Python interpreter for every replica every five seconds.
+x-http-probe: &http-probe >-
+  exec 3<>/dev/tcp/127.0.0.1/$$1;
+  printf 'GET %s HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' "$$2" >&3;
+  read -r _ status _ <&3;
+  [[ "$$status" == 2[0-9][0-9] ]]
+
 x-defaults: &defaults
   restart: unless-stopped
   ulimits:
@@ -290,7 +298,7 @@ services:
     deploy:
       replicas: 3
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      test: [CMD, timeout, "2", bash, -ec, *http-probe, probe, "8000", /readyz]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -307,7 +315,7 @@ services:
       replicas: 2
     stop_grace_period: 30s
     healthcheck: &worker-health
-      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:9000/metrics', timeout=2)"]
+      test: [CMD, timeout, "2", bash, -ec, *http-probe, probe, "9000", /metrics]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -331,7 +339,7 @@ services:
       WEBHOOK_DELIVERY_TIMEOUT_S: ${WEBHOOK_DELIVERY_TIMEOUT_S:-3}
     secrets: [jwks.json]
     healthcheck: &api-health
-      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      test: [CMD, timeout, "2", bash, -ec, *http-probe, probe, "8000", /readyz]
       interval: 5s
       timeout: 3s
       retries: 10

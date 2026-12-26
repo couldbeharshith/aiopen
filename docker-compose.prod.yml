@@ -2,11 +2,16 @@ x-background: &background
   cpu_shares: 256
   cpuset: "${WORKER_CPUS:-}"
 
+# Optional: separate payment/stock settlement from projection work. Unset keeps existing placement.
+x-settlement: &settlement
+  <<: *background
+  cpuset: "${SETTLEMENT_CPUS:-${WORKER_CPUS:-}}"
+
 services:
-  inventory-worker: *background
-  checkout-worker: *background
-  checkout-api: *background
-  payment-mock: *background
+  inventory-worker: *settlement
+  checkout-worker: *settlement
+  checkout-api: *settlement
+  payment-mock: *settlement
   notifier: *background
   catalog-projector: *background
   checkout-ingress:

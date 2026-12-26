@@ -1,11 +1,11 @@
 # Blinkut Flash Sale
 
-**Phase 3 · Mumbai OCI and Vercel.** Inventory, checkout, catalog, notifications and mock payments run against PostgreSQL 18 and a single Redpanda broker. See [deployment evidence](README.md) for load measurements. The 3,000 checkout requests/s target remains unproven.
+**Phase 3 · Mumbai OCI and Vercel.** Inventory, checkout, catalog, notifications and mock payments run against PostgreSQL 18 and a single Redpanda broker. [Public bursts](#live-settlement-comparison) exceeded 3,000 accepted checkouts/s. Sustained settlement at 3,000 confirmed orders/s remains open.
 
 ## Ten-minute review
 
 1. Start with the stock lock and allocation loop in [reserve_batch](services/inventory/migrations/20261223000000_create_inventory.sql) and the [SKU batcher](services/inventory/src/inventory/batcher.py).
-2. Follow the [checkout endpoint](services/checkout/src/checkout/api/main.py) into the [saga](services/checkout/src/checkout/saga.py) and [payment worker](services/checkout/src/checkout/worker/main.py).
+2. Follow [Go checkout admission](services/attach/checkout.go) through the [payment worker](services/checkout/src/checkout/worker/main.py), [signed webhook](services/checkout/src/checkout/api/main.py) and [saga transitions](services/checkout/src/checkout/saga.py).
 3. Inspect the [mock provider](services/payment_mock/src/payment_mock/api/main.py), [inventory transitions](services/inventory/migrations/20261223000100_reservation_transitions.sql) and [end-to-end assertions](scripts/test_flow.py).
 
 ## Running system
@@ -582,3 +582,79 @@ External k6 ran the same 60,000 pre-reserved checkout workload at 80 VUs on the 
 | Candidate repeat 1798226850277 | 3,452.64 | 32.94 | 457.88 | 1,500.04 | 22.62 |
 
 All three runs accepted all 60,000 attempts with zero drops, shedding, unexpected errors, mismatches or oversell. The ledger audit matched every order to its reservation and captured amount. Both candidate runs projected all 60,000 sales. Five selected public regression tests passed after deployment. The candidate improved checkout acceptance slightly in these runs, while final confirmation throughput stayed below the baseline. The batched services remain deployed following the safety review. The 3,000 fully confirmed orders/s objective remains open. Raw evidence and final commit counts are in [OCI settlement review](loadtest/results/oci-settlement-review.json).
+
+## Round 2: isolated OCI checkout throughput
+
+**Retain the lighter HTTP health probes.** They remove repeated Python interpreter startup across replicas without skipping dependency checks or changing probe schedules. With 60,000 pre-reserved checkouts at 80 concurrent clients, the first original-to-probes pair was 2,756 → 2,796 accepted/s (+1.5%), 496 → 609 confirmed/s during arrivals, and 1,023 → 1,350 settled/s including drain (+32.0%); checkout p95 53.8 → 53.6 ms. With fresh volumes the replicate was 2,721 → 2,761 accepted/s (+1.5%), 414 → 604 confirmed/s during arrivals, and 1,008 → 1,270 settled/s including drain (+26.0%); checkout p95 59.5 → 53.6 ms. The four runs admitted and reconciled every order, with zero oversell.
+
+**Separate 160-client burst:** 3,096 → 3,033 accepted/s (-2.0%), 312 → 495 confirmed/s during arrivals, and 1,019 → 1,167 settled/s including drain (+14.5%); checkout p95 101.3 → 103.2 ms using the same shared-fixture generator. All admitted orders reconciled against reservations and captured amounts. The retained configuration exceeds 3,000 accepted/s on this short 160-client test but not on the 80-client test; its admission speed is slightly below the original at 160 clients. The highest rate in this table is an isolated burst result, not an increase over the earlier public deployment's acceptance record and not proof of 3,000 confirmed orders/s. During the one-minute, 1,000/s shared-generator trial on the retained probes, 978/s were admitted, 929/s confirmed during load, 1298 arrivals were never issued and the remaining confirmations took 5.1 s to complete.
+
+**CPU placement trades ingress for settlement.** On this host CPU IDs 6 and 7 are SMT siblings; 4 and 6 are from different physical cores. With the four saga services on the latter pair, the initial/replicate settlement rates were 1,513/1,524/s, with 2,468/2,480/s admitted. Only an **opt-in** production-overlay setting, `SETTLEMENT_CPUS`, is provided. An unset value continues to inherit `WORKER_CPUS`; projector/notifier placement and CPU shares are unchanged. Do not copy CPU IDs to a host with a different physical topology.
+
+**Not shipped:** set-wise inventory/outbox writes, a set-wise idempotency bind, a typed Go JSON envelope and a two-thread Go cap failed to beat the probe-only arm. The Go cap also produced 17 failed HTTP attempts. The generated-deadline/index experiment enabled PostgreSQL HOT updates and passed the disposable migration/rollback check, but a clean comparison did not establish an incremental gain worth rewriting the orders table and coordinating a worker rollout. Keep the current schema, sync durability, delayed signed payments and full replay logic. On the clean control, sampled admission CPU averaged 1.34 logical cores for PostgreSQL, 0.90 for the existing Go checkout ingress and 0.77 for the gateway. A language change alone would not remove those durable writes or the deferred payment/stock work. No Rust, Cython or extra Go service was substituted without evidence.
+
+### Measurement
+
+The API ran on the 4-OCPU/16-GB OCI server and k6 on a **different** OCI VM. The benchmark used private HTTP through the isolated Caddy gateway, not the public deployment or a direct database shortcut. The existing live stack remained running but was not a test target. The benchmark stack had an unchanged 5-logical-CPU aggregate quota, 7 GiB memory cap and 256 MiB of PostgreSQL shared buffers. Unless explicitly named, saga workers were pinned to logical CPUs 6–7 (two threads of one physical core). Do not compare the absolute numbers directly to the earlier public-host capacity record.
+
+Each 60,000-order checkout run authenticated buyers and pre-reserved actual stock for one SKU via the API before starting its timed checkout scenario. This is **not** a catalog+reserve+checkout rate. Each run used a new SKU namespace. The comparison kept signing, idempotency, reservation TTL, synchronous commits, fsync, transactional outboxes and delayed mock webhooks intact. Deterministic throughput runs set mock decline probability to zero; that is not a claim about a mixed success/failure workload. No timing was inferred from HTTP 201 alone.
+
+**Accepted/s** = successful 201 checkouts divided by the active load interval. **Confirmed/s during load** counts the same run's final database commits inside that interval. **Settled/s incl. drain** divides all confirmed orders by the interval from scenario start to the last confirmed commit (not instantaneous or indefinite capacity). **Dropped** means k6 never issued the iteration, not that the API rejected it. All settled runs include a stock/ledger comparison and exact final-commit timestamps. [Sanitized evidence, including commit bins and resource profiles](loadtest/results/oci-round2-20261225.json).
+
+| Run | Intended workload | Accepted / attempted | Accepted/s | HTTP p95 ms | Confirmed/s during load | Settled/s incl. drain | Drain s | Unexpected / dropped |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| a1 | original initial control | 60,000/60,000 | 2,755.7 | 53.8 | 496.4 | 1,022.7 | 36.9 | 0/0 |
+| b1 | spread + high-share saga experiment | 60,000/60,000 | 1,481.3 | 108.3 | 1,353.8 | 1,315.0 | 5.1 | 0/0 |
+| h1 | lighter probes, original CPU placement | 60,000/60,000 | 2,796.0 | 53.6 | 608.6 | 1,350.3 | 23.0 | 0/0 |
+| m1 | lighter probes, saga on two physical cores | 60,000/60,000 | 2,467.8 | 61.5 | 1,051.0 | 1,513.2 | 15.3 | 0/0 |
+| s1 | lighter probes + set-wise inventory SQL | 60,000/60,000 | 2,663.0 | 58.0 | 686.7 | 1,216.7 | 26.8 | 0/0 |
+| sb1 | s1 + set-wise idempotency bind | 60,000/60,000 | 2,539.8 | 60.1 | 735.4 | 1,172.3 | 27.6 | 0/0 |
+| g1 | lighter probes + 2 Go threads per edge service | 59,983/60,000 | 2,242.5 | 61.3 | 796.3 | 1,239.9 | 21.6 | 17/0 |
+| t1 | lighter probes + typed Go outbox JSON | 60,000/60,000 | 2,568.9 | 59.4 | 709.0 | 1,217.9 | 25.9 | 0/0 |
+| aa1 | clean baseline saturation | 60,000/60,000 | 2,721.1 | 59.5 | 413.6 | 1,007.6 | 37.5 | 0/0 |
+| ap1 | clean baseline paced 1,000/s | 58,598/58,598 | 976.4 | 46.9 | 836.4 | 898.4 | 5.2 | 0/1402 |
+| ax1 | clean baseline offered 3,000/s | 50,618/50,618 | 2,528.5 | 96.1 | 401.6 | 972.2 | 32.0 | 0/9384 |
+| fa1 | fresh probes + HOT / 80 VUs | 60,000/60,000 | 2,791.7 | 53.4 | 572.4 | 1,286.9 | 25.1 | 0/0 |
+| fp1 | fresh probes + HOT / 1,000 offered/s | 59,328/59,328 | 988.7 | 32.7 | 939.8 | 912.1 | 5.0 | 0/672 |
+| fx1 | fresh probes + HOT / 3,000 offered/s | 52,325/52,325 | 2,608.7 | 86.2 | 738.4 | 1,352.3 | 18.6 | 0/7675 |
+| ha2 | fresh probes alone / 80 VUs | 60,000/60,000 | 2,760.7 | 53.6 | 604.1 | 1,269.5 | 25.5 | 0/0 |
+| m2 | probes + optional settlement placement repeat / 80 VUs | 60,000/60,000 | 2,479.9 | 63.6 | 1,238.4 | 1,523.9 | 15.2 | 0/0 |
+| shb1 | fresh baseline / shared 160 VUs | 60,000/60,000 | 3,096.1 | 101.3 | 312.2 | 1,019.1 | 39.5 | 0/0 |
+| shf1 | fresh probes + HOT / shared 160 VUs | 60,000/60,000 | 3,212.3 | 99.4 | 581.1 | 1,238.7 | 29.8 | 0/0 |
+| shh2 | fresh probes alone / shared 160 VUs | 60,000/60,000 | 3,033.4 | 103.2 | 494.6 | 1,167.1 | 31.6 | 0/0 |
+| shp1 | probes alone / shared 160 VUs, 1,000 offered/s | 58,703/58,703 | 978.3 | 40.5 | 928.9 | 902.2 | 5.1 | 0/1298 |
+
+
+The initial screening arms reused an isolated database with disjoint SKUs; database growth and cache history can influence small differences. The fresh controls use new private PostgreSQL, Redis and broker volumes and the same 1,000-order warm-up. The 80-VU saturation test has no fixed arrival target. Paced rows are separate: 1,000/s for 60 s (80 VUs), and 3,000/s for 20 s (160 VUs). If k6 missed arrivals, those are failed target-rate runs even when every attempted order confirmed. Generator experiments using a shared read-only fixture are separately labeled; compare them only to an equal-load, equal-generator arm. No setup tokens appear in the evidence. The shared-fixture and original results cannot be combined into a cross-arm throughput claim. For the selected-probes 160-VU repeat, the two intervening paced stress runs were not replayed; treat small differences in that pair as directional, not precise gains.
+
+### Correctness and deployment
+
+All selected performance arms reconciled their confirmed-order, inventory and capture ledgers with zero oversell; 26 individual runs have PostgreSQL final-commit windows. On the selected Compose configuration, the following checks also passed on OCI:
+
+- Through the isolated gateway: all six OpenAPI documents; literal evaluator setup, auth tokens, reserve/409, idempotent checkout and order status; duplicated checkout and signed callback retries, owner isolation, unsigned/wrong-amount rejection, multi-quantity orders and projection/notifications. The raw-socket contention case that is skipped by the public test harness passed through its private Compose path (17 units, 80 buyers), together with FIFO waiting-room shedding, per-buyer rate limiting and batch callback validation.
+- Failure profiles: a three-second unused hold expired; forced decline released stock; a three-second payment deadline with the provider callback delayed to 30 seconds refunded the captured payment and released stock. Duplicate signed callbacks did not reallocate that unit. These are separate correctness tests, not the zero-decline throughput configuration.
+- Ruff lint/format, Pyright, 14 unit/property tests, Go attach package tests and two real PostgreSQL 18 integration tests passed. The integration harness supplied a disposable database instead of starting Testcontainers, retaining normal durability. The original CI pipeline was not re-run remotely by this patch. The actual candidate probe failed closed when its private PostgreSQL dependency was paused and recovered when unpaused.
+- Grafana health, endpoint definitions, RED metrics and a Loki log containing the same request correlation ID passed. The ops endpoint's access control and fallback logic were exercised; no live LLM completion or external provider call was tested. Restock suggestions and ETag invalidation were exercised by the gateway projection test. Helm rendering and nearest-store behavior were not rerun.
+- With a healthy projector and zero concurrent benchmark traffic, five fresh seed-and-reserve pairs (10 writes) became visible through the catalog gateway **53.2–105.8 ms after API acknowledgment**, polling every 50 ms. This is a small normal-path check, not loaded projection p95. Hard-killing the catalog projector delayed recovery: an initial 10-second check missed the update, and a DLQ check made during that rebalance also exceeded its brief poll. The data later converged. In the independent rerun the updated product became visible **43.101 seconds after starting the post-restart poll**; with every inventory API replica paused after cache TTL, catalog still returned the right value. A known synthetic dead letter then replayed twice with the same event identity, producing one correct listing without changing stock. This is evidence of recovery and replay, not sub-second convergence during a crash.
+
+The isolated study used snapshot `861eee5` against upstream `dfefe69`. Its private routes and fixtures stayed out of production. The subsequent public rollout used the HTTP probes and optional CPU placement only.
+
+## Live settlement comparison
+
+The public gateway received 60,000 unique pre-reserved checkout requests for one SKU per run. A separate OCI VM ran Docker k6 over HTTPS with 80 clients and no pacing. Setup and reservation time are excluded. The final column includes the wait for the last confirmed PostgreSQL commit. Each run matched 60,000 orders to stock and captured amounts with zero oversell.
+
+| Probes | Saga CPUs | Accepted/s | p95 ms | Confirmed/s during load | Drain s | Settled/s incl. drain |
+|---|---|---:|---:|---:|---:|---:|
+| Python | 6–7 | 3,238 | 33.7 | 655 | 21.43 | 1,501 |
+| HTTP via Bash | 6–7 | 3,141 | 38.0 | 1,111 | 13.09 | 1,864 |
+| HTTP via Bash | 4,6 | 3,433 | 32.8 | 788 | 25.27 | 1,404 |
+| HTTP via Bash | 4–7 | 3,202 | 34.7 | 1,118 | 10.32 | 2,065 |
+| HTTP via Bash | 0–7 | 3,130 | 36.4 | 1,741 | 10.18 | 2,044 |
+| HTTP via Bash | 0–7 repeat | 3,049 | 37.3 | 1,095 | 13.34 | 1,817 |
+| HTTP via Bash | 4–7 repeat | 2,207 | 67.1 | 1,021 | 10.60 | 1,588 |
+
+OCI keeps `SETTLEMENT_CPUS=0-7` and `WORKER_CPUS=6-7`. Both all-CPU trials cleared 3,000 admissions/s and left fewer outstanding orders at the end of arrivals than the original deployment. The two trials varied substantially. During the first, two early Docker samples showed PostgreSQL using 2.33–2.50 logical CPUs, Caddy 1.30–1.63 and Go ingress 1.05–1.35. These samples suggest competition for CPU during arrivals. They do not isolate a single bottleneck.
+
+The separate hot SKU race admitted exactly 500 of 5,000 reservations and returned 4,500 sold-out responses. [Run IDs, commit counts and ledger checks](loadtest/results/oci-probes-live.json).
+
+Recreating services also refreshed older inventory and checkout API images. The first two rows compare deployments and cannot isolate probe overhead. The wider CPU trials took place after a break on the same live database. These short bursts measure neither steady-state capacity nor a full shopping journey.

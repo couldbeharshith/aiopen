@@ -149,3 +149,5 @@ Dec 25. Go admission deployed. Repeat external k6 after profiling PostgreSQL com
 Dec 25 evening. Verified 96,000 unique pre-reserved checkouts with ledger reconciliation. Keep closed-loop throughput, paced arrivals and settlement separate. Revisit long-run worker bandwidth and catalog lag before extrapolating. Keep OCI-to-Azure migration and incognito checks on the release checklist.
 
 Verified 108,000 checkouts over 31.63 s and a 5,000-attempt contention test for 500 units. Paced 3,200/s still dropped iterations. Improve steady-state payment and event drain before claiming sustained settlement.
+
+Dec 26. Deployed HTTP probes and compared saga CPU placement on OCI. See [live settlement](ARCHITECTURE.md#live-settlement-comparison). Next measure a longer paced workload and profile the gateway and PostgreSQL during the same interval. Sustained 3,000 confirmations/s remains open.
