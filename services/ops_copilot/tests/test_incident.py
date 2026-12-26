@@ -28,3 +28,4 @@ async def test_incident_access_and_fallback(monkeypatch):
     result = await main.ask(question, "Bearer operator")
     assert result["source"] == "telemetry"
     assert "401" in result["answer"]
+    assert "unknown" in result["answer"]

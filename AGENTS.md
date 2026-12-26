@@ -4,6 +4,8 @@ The hiring challenge rewards zero oversell, sustained checkout throughput and a 
 
 ## New thread handoff
 
+Test services/ops_copilot/tests/test_incident.py alongside live ops checks. The logs-only fallback must handle missing Prometheus windows.
+
 **Dec 27 live checkpoint.** Start with [WAL bytes per order](ARCHITECTURE.md#wal-bytes-per-order). All eight trials reconciled. At 120 clients the live system confirmed 2,871/s during arrivals and 2,604/s with drain. At 144 clients WAL writes stalled and overall throughput fell to 1,778/s. Profile disk, checkpoint and Redpanda contention together. Retain synchronous durability. The warm interval alone exceeded 3,000/s on the 96k run.
 
 Preserve the reservation-time UUIDv8 cutover in Go and Python even on rollback. Deploy the header-aware relay before compact producers. Apply migration 20261226203000 for new order pages. The following isolated checkpoint is historical.

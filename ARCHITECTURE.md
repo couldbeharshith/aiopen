@@ -794,6 +794,8 @@ The 160-client test exceeded 3,000 confirmations/s in 8 of 27 full seconds. Fina
 
 ## WAL bytes per order
 
+Incident analysis reports unavailable metric windows as unknown and can still use log samples. The logs-only regression test covers this degraded path.
+
 For the Dec 27 pass we compared PostgreSQL WAL records, full-page images and container CPU across the original services. The 60k baseline used approximately 1,212 µs of database CPU, 303 µs of checkout ingress and 247 µs of gateway CPU per order. These are cgroup deltas, not response times. They include some background and reconciliation work. The live k6 tests used a separate OCI generator, one pre-reserved SKU over HTTPS, synchronous commit, normal fsync, signed callbacks delayed 0.5–5 seconds and zero simulated declines.
 
 - **Order updates.** In a rollback experiment on 20,000 fresh orders, lease, capture and confirmation updates generated 31.41 MB of WAL at default packing, 27.50 MB at fillfactor 75 and 23.60 MB at 55. We kept 55 for new pages. More free space allows more same-page updates but can increase table size. The status and scheduling indexes still require index maintenance. We rejected a generated deadline column requiring a rewrite. An action-only index would miss pending single-payment orders with cleared actions.

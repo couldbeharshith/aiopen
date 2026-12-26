@@ -90,7 +90,7 @@ async def investigate(end):
 
 def telemetry_summary(evidence, errors):
     def estimate(key):
-        values = evidence[key]
+        values = evidence.get(key)
         if not isinstance(values, dict) or not values:
             return "unknown"
         return str(round(sum(n for code, n in values.items() if code.startswith(("4", "5")))))
@@ -125,7 +125,7 @@ async def ask(body: Incident, authorization: str = Header("")) -> dict:
     async with busy:
         end = window_end(body.question, datetime.now(IST))
         evidence = await investigate(end)
-        sample = evidence["logs"]
+        sample = evidence.get("logs")
         errors = sample.get("sampled_errors", {}) if isinstance(sample, dict) else {}
         report = {
             "end_ist": end.isoformat(),
@@ -139,7 +139,7 @@ async def ask(body: Incident, authorization: str = Header("")) -> dict:
             not errors
             and not any(
                 isinstance(v, dict) and v
-                for v in (evidence["http_status"], evidence["previous_http_status"])
+                for v in (evidence.get("http_status"), evidence.get("previous_http_status"))
             )
         ):
             return report
