@@ -60,6 +60,7 @@ Python services, PostgreSQL outboxes, Redpanda consumers, Redis admission, the N
 | Foundation and checkout | Coding agents helped scaffold services, implement SQL transitions and the payment saga. | Docker races, duplicate requests, decline and refund tests |
 | Load and recovery | Codex helped optimize batching, build k6 scenarios and test failure recovery. | Stock reconciliation, cache checks and consumer restart |
 | Festival demo | Codex helped build the UI, projections, Helm and incident tools. Gemini summarizes aggregate telemetry on demand. | Browser checkout and injected authentication errors |
+| WAL and commit profiling | Codex tested checkout queues and fixed a race in settlement measurement. | [11 OCI runs](ARCHITECTURE.md#queue-experiments), recovery checks and extended reconciliation. |
 | Inventory and WAL profiling | Codex evaluated an external optimization guide, revised confirmation SQL and added stricter audits. | Rollback probes, Docker regressions and [public k6 runs](loadtest/results/oci-inventory-confirmation.json). |
 | OCI throughput round 2 | An AI engineering swarm proposed and implemented isolated candidates, prepared k6 tooling, and analyzed PostgreSQL and Go paths. | Separate OCI API/generator runs, ledger checks, rejected experiments and limitations in [the round-2 report](ARCHITECTURE.md#round-2-isolated-oci-checkout-throughput). |
 

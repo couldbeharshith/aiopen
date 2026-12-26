@@ -746,3 +746,48 @@ Use `MODE=checkout N=90000 RATE=3000 VUS=160 STRICT=1` on the dedicated generato
 k6 reported slightly more dropped iterations than unused reservations. After TTL expiry 31,224 and 6,817 units respectively were available. Both runs passed `CHECK_PROJECTIONS=1` on loadtest/reconcile.sh, including captures, reservations, stock versions, sales and notification recipients. A separate 5,000-request hammer on 500 units granted 500 and returned 4,500 sold-out responses. Zero oversell in every run.
 
 The repeat reached 3,000 confirmations/s in 8 of 29 full seconds. Sampling active client backends every 100 ms across those full seconds found 2,183 of 3,051 observations in WALWrite or WalWrite. These include lock waiters and the writer doing I/O. They do not measure disk utilization. Next isolate the number of durable commits per checkout, particularly the separate key binding, attachment and order writes. Preserve crash recovery and retry semantics. Sustained 3,000 confirmations/s remains open.
+
+## WAL writes and commit frequency
+
+We measured the existing 4 OCPU OCI server through the public gateway. The second OCI VM ran k6 1.3.0 with `MODE=checkout STRICT=1 N=60000 VUS=80 RATE=0`. Payment delay was 0.5–5 seconds. The first number in each throughput comparison counts HTTP admissions. Active counts unique confirmed commits during arrivals. Overall divides the final count by elapsed time through the last confirmation. The setup pre-reserves one unit per order and is outside these intervals.
+
+The original binding, attachment and order queues each have four independent writers. The first heap records in the baseline WAL included 19,737 checkout key inserts, 16,500 reservation locks and 17,686 order inserts in separate committed transactions. This classification is approximate because other inventory operations also lock reservations. Sharing a commit across unrelated requests at one stage preserves the original durability boundary. Skipping the key binding before attachment would risk attaching two different reservations on conflicting retries. No run removed that check.
+
+For new measurements run the following from the backend release directory. Start sampling before starting k6. Pick the last sample at or before the k6 start and the first sample at or after the final confirmation reported by settlement.sh. Run the second command promptly before the server recycles the segments.
+
+```sh
+docker compose exec -T -u postgres postgres sh -s -- sample < loadtest/wal.sh
+docker compose exec -T -u postgres postgres sh -s -- commits "$START_LSN" "$END_LSN" < loadtest/wal.sh
+```
+
+Each sample gives epoch seconds, insert LSN, normal WAL write count, bytes written, write milliseconds, fsync count, WAL bytes generated and current WAL write waiters. Subtract cumulative counters between samples. These are cluster observations that can include other work and statistics reporting lag. Under open_datasync the write itself is synchronous, so zero separate fsync calls is expected. A WAL write is neither a count of transactions nor a physical device IOPS measurement.
+
+### Recovery during profiling
+
+While checking the sampler with an external one-second timeout in the PostgreSQL container, the postmaster logged an untracked child terminated by SIGTERM and restarted its backends. PostgreSQL was unavailable from 19:48:31 to 19:51:51 UTC on Dec 26. WAL replay took 151 seconds followed by a recovery checkpoint. The pre-reservation step of bench-1798314491280 failed with HTTP 503 before any checkout. All 60,000 units returned to availability. Both checkout workers were recreated. Public and private regression checks passed. The preceding 60,000 confirmed orders passed extended reconciliation after recovery. Use the script's built-in sample count instead of an external timeout, e.g. `sh -s -- sample 2` for a quick check.
+
+### Redis decision
+
+The live Redis service uses a 256 MiB limit, volatile-lru eviction and an append-only file synced every second. This fits rate limiting. An expiring authoritative reservation could be evicted before expiry, and recent writes could be lost on restart. A durable Redis inventory would need isolated memory, no eviction, persistence before acknowledgment, atomic event recording and a tested recovery protocol with checkout. Retain the existing transactional stock and outbox updates in PostgreSQL.
+
+### Queue experiments
+
+[Raw summaries and per-second confirmations](loadtest/results/oci-wal.json) include the 11 completed trials. All 696,000 submitted orders were confirmed with matching captures, zero oversell and zero dropped iterations in these fixed-count tests. These were closed-loop tests, without a scheduled arrival target. The interrupted setup is excluded. Sequential runs share checkpoint and cache history. The 1 ms experiment generated 290 MB of full-page images versus 8 MB on the single-queue trial, so queue settings alone cannot explain the spread.
+
+| 60k / 80 clients unless specified | Commit records | WAL writes | Accepted/s | Active/s | Overall/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original | 71,973 | 18,426 | 2,955 | 2,556 | 2,364 |
+| One queue per stage | 35,190 | 19,465 | 2,833 | 2,480 | 2,305 |
+| One shared writer, one attachment queue | 30,297 | 18,847 | 2,797 | 2,416 | 2,265 |
+| Two queues per stage | 45,362 | 16,582 | 2,437 | 2,200 | 2,022 |
+| Two with 1 ms wait for small batches | 38,316 | 14,791 | 2,226 | 2,060 | 1,719 |
+| Original with shared notification inserts | 70,184 | 20,396 | 3,007 | 2,546 | 2,401 |
+| Also group all stages by buyer | 68,627 | 19,760 | 2,959 | 2,535 | 2,364 |
+| One key writer only | 59,849 | 22,000 | 2,550 | 2,194 | 2,102 |
+| Original repeat | 71,954 | 20,399 | 2,950 | 2,546 | 2,360 |
+| Original 96k / 160 clients | 71,008 | 21,599 | 3,473 | 2,504 | 2,255 |
+| Four shared writers, four attachment queues | 54,585 | 15,932 | 2,066 | 2,022 | 1,674 |
+
+Kept the original configuration. One shared writer cut commit records per order from 1.200 to 0.505 but left the WAL write count slightly higher. PostgreSQL already amortizes writes across parallel transactions. The notification variant gained 1.5% overall in one run but fell slightly during arrivals and coupled failures across partitions.
+
+The 160-client test exceeded 3,000 confirmations/s in 8 of 27 full seconds. Final settlement took another 14.94 seconds. An early measurement counted only 90,160 orders while inventory already showed 96,000 confirmations. Use `loadtest/settlement.sh RUN START END EXPECTED` with the expected count as the fourth argument. The script now reads both reports in one repeatable-read snapshot and fails if timestamps are missing or the count differs. The corrected rerun matched 96,000 and the negative check rejected 96,001.
