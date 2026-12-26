@@ -287,6 +287,9 @@ class ReserveBatcher:
         loop = asyncio.get_running_loop()
         try:
             while lane.queue:
+                # Coalesce arrivals before competing with confirmations for the SKU lock.
+                if len(lane.queue) < 8:
+                    await asyncio.sleep(0.006)
                 batch = self._take_batch(lane, loop.time())
                 if batch:
                     await self._execute(lane.sku, batch)

@@ -22,8 +22,9 @@ type routeMetrics struct {
 }
 
 type metrics struct {
-	prefix string
-	routes []*routeMetrics
+	prefix                     string
+	routes                     []*routeMetrics
+	reserveCalls, reserveItems atomic.Uint64
 }
 
 type response struct {
@@ -72,6 +73,9 @@ func (m *metrics) post(mux *http.ServeMux, service, path string, handler http.Ha
 
 func (m *metrics) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	if m.reserveCalls.Load() > 0 {
+		fmt.Fprintf(w, "reserve_batch_size_count %d\nreserve_batch_size_sum %d\n", m.reserveCalls.Load(), m.reserveItems.Load())
+	}
 	var requests, failures, nanos uint64
 	for _, route := range m.routes {
 		for status := range route.statuses {

@@ -56,6 +56,28 @@ async def test_last_unit_retry(client):
     assert (await reserve(client, sku, headers, 2)).status_code == 422
 
 
+async def test_reservation_batch_replays_and_limits(client):
+    sku, (buyer, other) = await seed(client, stock=7, users=2)
+    keyed = {**buyer, "Idempotency-Key": "same-hold"}
+    replies = await asyncio.gather(
+        *(reserve(client, sku, keyed, 2) for _ in range(12)),
+        reserve(client, sku, other, 3),
+    )
+    assert all(r.status_code == 201 for r in replies)
+    assert len({r.json()["reservation_id"] for r in replies[:-1]}) == 1
+    assert all(r.json()["qty"] == 2 for r in replies[:-1])
+    assert replies[-1].json()["qty"] == 3
+    assert (await reserve(client, sku, keyed, 1)).status_code == 422
+    assert (await reserve(client, sku, other, 3)).status_code == 409
+    assert (await reserve(client, sku, other, 2)).status_code == 201
+    replay = await reserve(client, sku, keyed, 2)
+    assert replay.headers["Idempotent-Replayed"] == "true"
+    assert replay.json() == replies[0].json()
+    counts = await stats(client, sku)
+    assert counts["held"] == 7
+    assert counts["oversell_count"] == 0
+
+
 @local_only
 async def test_single_sku_contention(client):
     sku, users = await seed(client, stock=17, users=80)
@@ -241,15 +263,15 @@ async def test_projection_and_notifications(client):
     assert (await client.get(NOTIFICATIONS)).status_code == 401
 
 
-async def burst(sku, users):
+async def burst(sku, users, host="inventory-api"):
     # Establish the sockets before the burst so DNS and pool setup cannot spread it over seconds.
-    sockets = await asyncio.gather(*(asyncio.open_connection("inventory-api", 8000) for _ in users))
+    sockets = await asyncio.gather(*(asyncio.open_connection(host, 8000) for _ in users))
     body = json.dumps({**sku, "qty": 1}).encode()
 
     async def respond(reader, writer, user):
         writer.write(
             (
-                "POST /api/cart/reserve HTTP/1.1\r\nHost: inventory-api\r\n"
+                f"POST /api/cart/reserve HTTP/1.1\r\nHost: {host}\r\n"
                 f"Authorization: {user['Authorization']}\r\nContent-Type: application/json\r\n"
                 f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
             ).encode()
@@ -270,7 +292,8 @@ async def burst(sku, users):
 
 
 @local_only
-async def test_flash_waiting_room(client):
+@pytest.mark.parametrize("host", ["inventory-api", "inventory-attach"])
+async def test_flash_waiting_room(client, host):
     sku = {"store_id": "queue", "product_id": uuid4().hex}
     seeded = await client.post(
         f"{INVENTORY}/eval/setup", json={**sku, "stock": 80, "users": 80, "flash": True}
@@ -278,7 +301,7 @@ async def test_flash_waiting_room(client):
     users = [
         {"Authorization": "Bearer " + u["token"]} for u in seeded.raise_for_status().json()["users"]
     ]
-    results = await burst(sku, users)
+    results = await burst(sku, users, host)
     waiting = [
         (int(r.headers["X-Queue-Position"]), user)
         for r, user in zip(results, users, strict=True)
@@ -296,9 +319,10 @@ async def test_flash_waiting_room(client):
 
 
 @local_only
-async def test_user_limit(client):
+@pytest.mark.parametrize("host", ["inventory-api", "inventory-attach"])
+async def test_user_limit(client, host):
     sku, (user,) = await seed(client, stock=90)
-    results = await burst(sku, [user] * 80)
+    results = await burst(sku, [user] * 80, host)
     limited = [r for r in results if r.status_code == 429]
     assert limited
     assert all(r.headers.get("Retry-After") for r in limited)

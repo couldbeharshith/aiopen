@@ -60,7 +60,7 @@ func TestCheckoutCaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := checkout{identity: pub}
+	c := admission{identity: pub}
 	const user = "83af227c-7c2c-41b0-ac36-dbe870bdd421"
 	for _, aud := range []string{"blinkut-api", "inventory"} {
 		token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.MapClaims{"sub": user, "iss": "blinkut-identity", "name": "buyer", "aud": aud, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix()})

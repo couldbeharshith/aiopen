@@ -172,6 +172,9 @@ func main() {
 		s.metrics.prefix = "checkout_ingress"
 	} else {
 		s.db = db
+		if os.Getenv("RESERVE_ENABLED") == "true" {
+			s.metrics.post(mux, "inventory", "/api/cart/reserve", newReserve(db, &s.metrics))
+		}
 		s.metrics.post(mux, "inventory", "/internal/reservations/attach", s.attachMany)
 		s.metrics.post(mux, "inventory", "/internal/reservations/{id}/attach", s.attach)
 	}

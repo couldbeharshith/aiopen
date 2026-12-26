@@ -4,6 +4,8 @@ Check off verified work as it lands. Keep production evidence separate from loca
 
 ## Dec 27 · Submission check against the screenshots
 
+- Latest live inventory run. [Reservation results](ARCHITECTURE.md#inventory-reservation-contention) cover the full hot-SKU reserve and checkout path. All 30,000 paid in the 500/s paced trial, with zero drops or shedding. Higher paced runs failed strict thresholds.
+
 - M1–M3. Live contracts cover the six routes and 15 event schemas. Checked evaluation configuration, authenticating with seeded users, hold expiry, duplicate checkout, mixed quantities, signed payment validation and a 5,000-request race. The live benchmark uses zero simulated declines. Decline and timeout compensation were exercised separately in Docker.
 - M4–M6. Stock projections, sales and notification recipients matched after drain. Waiting room and user limits passed. See [capacity and projection latency](ARCHITECTURE.md#public-capacity-checks) and [WAL measurements](ARCHITECTURE.md#wal-bytes-per-order). Sustained 3,000 confirmations/s remains unproven.
 - M7. Checked Grafana health, injected three unauthorized requests and verified counters, correlated logs and the incident answer. G1 replay after an isolated consumer crash passed. G2 synthetic DLQ restore previously passed.

@@ -2,7 +2,7 @@
 
 A festival drop of 50,000 units across 500 Bengaluru stores. Shoppers can browse 20 products, reserve one, pay through a mock provider and watch the order settle.
 
-**Reserve plus checkout on one SKU.** At 150 orders/s for one minute all 9,000 paid, with 11 ms p95 for both HTTP calls together. At 300/s for 90 seconds, 26,985 paid and 15 were shed. With stock pre-reserved, 30 clients completed 108,000 paid orders in 58.35 seconds including drain. [Public capacity checks](ARCHITECTURE.md#public-capacity-checks).
+**Reserve plus checkout on one SKU.** At 500 scheduled orders/s for a minute all 30,000 paid, with 18 ms p95 for both calls together. With 128 concurrent clients, 60,000 paid in 35.18 seconds including drain. Both passed without shedding or oversell. At 3,000 scheduled/s the load generator dropped iterations and the API shed 130 requests. [Reservation benchmarks](ARCHITECTURE.md#inventory-reservation-contention).
 
 **Live payment settlement.** With 96,000 pre-reserved orders and 120 clients, public HTTPS checkout accepted 3,176/s, confirmed 2,871/s during arrivals and settled 2,604/s including drain. At 144 clients overall throughput fell to 1,778/s. All eight trials reconciled with zero oversell. Sustained 3,000 confirmations/s remains open. [Measurements and trade-offs](ARCHITECTURE.md#wal-bytes-per-order).
 
@@ -59,6 +59,7 @@ Python services, PostgreSQL outboxes, Redpanda consumers, Redis admission, the N
 
 | Stage | AI assistance | Verification |
 | --- | --- | --- |
+| Reservation contention | Codex profiled hot-row waits and moved ordinary reservations to a shared Go queue. | [Thirteen OCI trials](loadtest/results/oci-reservations.json), concurrent keyed retries, mixed quantities and waiting-room tests. |
 | WAL and observability | Codex profiled index writes, changed order ID locality and header storage, and instrumented Go requests. | [Eight OCI runs](loadtest/results/oci-wal-bytes.json), Docker regressions, injected HTTP failures and live incident analysis. |
 | Foundation and checkout | Coding agents helped scaffold services, implement SQL transitions and the payment saga. | Docker races, duplicate requests, decline and refund tests |
 | Load and recovery | Codex helped optimize batching, build k6 scenarios and test failure recovery. | Stock reconciliation, cache checks and consumer restart |

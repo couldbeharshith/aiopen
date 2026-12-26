@@ -4,6 +4,8 @@ The hiring challenge rewards zero oversell, sustained checkout throughput and a 
 
 ## New thread handoff
 
+Dec 27 inventory pass. See [reservation contention](ARCHITECTURE.md#inventory-reservation-contention). The same Go image serves two roles. Build inventory-attach and recreate inventory-attach, checkout-ingress and gateway when changing reservation routing. In Compose, RESERVE_ENABLED enables the inventory listener and RESERVE_QUEUE_BUDGET_MS controls queue expiry. Keep Python inventory-api running for cold keys, flash admission, compatibility and tracing. Both use inventory.reserve_batch. Public k6 smoke passed at 500/s for 60 s. The 3,000/s test missed the target. Do not compare pre-reserved checkout runs directly with these results.
+
 Dec 27 verification. Use [the public capacity checks](ARCHITECTURE.md#public-capacity-checks) to distinguish one-SKU reserve plus checkout from pre-reserved admission. Strict k6 thresholds include unissued iterations. A full browser purchase passed in a fresh private Chromium context. Run crash tests with an isolated consumer group and disposable projection database. Do not disturb the live projector.
 
 Test services/ops_copilot/tests/test_incident.py alongside live ops checks. The logs-only fallback must handle missing Prometheus windows.

@@ -61,22 +61,39 @@ type verifiedBuyer struct {
 	id      uuid.UUID
 	expires time.Time
 }
+type admission struct {
+	buyers   [4096]atomic.Pointer[verifiedBuyer]
+	cache    *redis.Client
+	rate     *redis.Script
+	limits   []any
+	slots    chan struct{}
+	identity ed25519.PublicKey
+	skew     time.Duration
+}
 type checkout struct {
+	*admission
 	pending      [lanes]chan request
-	buyers       [4096]atomic.Pointer[verifiedBuyer]
 	db           *pgxpool.Pool
 	bind, insert writers
-	cache        *redis.Client
-	rate         *redis.Script
-	limits       []any
 	http         *http.Client
-	slots        chan struct{}
-	identity     ed25519.PublicKey
 	private      ed25519.PrivateKey
 	mu           sync.Mutex
 	serviceToken string
 	refresh      time.Time
-	grace, skew  time.Duration
+	grace        time.Duration
+}
+
+func newAdmission(script string) *admission {
+	opts, err := redis.ParseURL(os.Getenv("REDIS_URL"))
+	if err != nil {
+		panic("invalid Redis configuration")
+	}
+	opts.MaxRetries = -1
+	opts.ReadTimeout = 200 * time.Millisecond
+	return &admission{cache: redis.NewClient(opts), rate: redis.NewScript(script),
+		limits: []any{seconds("RATE_LIMIT_IP_RPS"), seconds("RATE_LIMIT_IP_BURST"), seconds("RATE_LIMIT_USER_RPS"), seconds("RATE_LIMIT_USER_BURST")},
+		slots:  make(chan struct{}, seconds("MAX_IN_FLIGHT")), identity: publicKey("blinkut-identity"),
+		skew: time.Duration(seconds("JWT_LEEWAY_S")) * time.Second}
 }
 
 func newCheckout(db *pgxpool.Pool) http.HandlerFunc {
@@ -92,16 +109,8 @@ func newCheckout(db *pgxpool.Pool) http.HandlerFunc {
 	if err != nil {
 		panic("invalid service key")
 	}
-	opts, err := redis.ParseURL(os.Getenv("REDIS_URL"))
-	if err != nil {
-		panic("invalid Redis configuration")
-	}
-	opts.MaxRetries = -1
-	opts.ReadTimeout = 200 * time.Millisecond
-	c := &checkout{db: db, bind: newWriters(db), insert: newWriters(db), cache: redis.NewClient(opts), rate: redis.NewScript(rateLua),
-		limits: []any{seconds("RATE_LIMIT_IP_RPS"), seconds("RATE_LIMIT_IP_BURST"), seconds("RATE_LIMIT_USER_RPS"), seconds("RATE_LIMIT_USER_BURST")},
-		slots:  make(chan struct{}, seconds("MAX_IN_FLIGHT")), identity: publicKey("blinkut-identity"), private: key.(ed25519.PrivateKey),
-		grace: time.Duration(seconds("RESERVATION_GRACE_S")) * time.Second, skew: time.Duration(seconds("JWT_LEEWAY_S")) * time.Second,
+	c := &checkout{db: db, bind: newWriters(db), insert: newWriters(db), admission: newAdmission(rateLua),
+		private: key.(ed25519.PrivateKey), grace: time.Duration(seconds("RESERVATION_GRACE_S")) * time.Second,
 		http: &http.Client{Timeout: time.Duration(seconds("INVENTORY_ATTACH_TIMEOUT_MS")) * time.Millisecond,
 			Transport:     &http.Transport{MaxIdleConnsPerHost: 256, IdleConnTimeout: 30 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
@@ -114,7 +123,7 @@ func newCheckout(db *pgxpool.Pool) http.HandlerFunc {
 	return c.handle
 }
 
-func (c *checkout) caller(header string) (uuid.UUID, error) {
+func (c *admission) caller(header string) (uuid.UUID, error) {
 	raw, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok || len(raw) > 4096 {
 		return uuid.Nil, errors.New("missing token")

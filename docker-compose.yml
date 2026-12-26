@@ -262,6 +262,10 @@ services:
     build: ./services/attach
     restart: unless-stopped
     environment:
+      <<: [*inventory-env, *limits]
+      RESERVE_ENABLED: "true"
+      QUEUE_BUDGET_MS: ${RESERVE_QUEUE_BUDGET_MS:-500}
+      RESERVE_MAX_QTY: ${RESERVE_MAX_QTY:-10}
       DATABASE_URL: postgresql://inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory
       PAYMENT_WINDOW_S: ${PAYMENT_WINDOW_S:-600}
       RESERVATION_GRACE_S: ${RESERVATION_GRACE_S:-60}

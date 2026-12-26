@@ -845,3 +845,37 @@ At 30 clients, pre-reserved checkout completed every order in 58.35 seconds incl
 **Catalog and recovery.** During the 500/s test, 34 independent probes timed a public HTTPS reservation until the new quantity appeared in the store listing, polling every 100 ms. The maximum was 1.159 s. Global projector histograms included 84,501 of 85,123 events within two seconds and all within five. At 300/s all 55,233 observed events projected within half a second. Histogram windows include surrounding activity.
 
 An isolated consumer used a separate Redpanda group and disposable PostgreSQL database. It exited immediately after the real catalog projection committed and before acknowledging partition 0 offset 590049. The next process resumed at that offset, projected exactly one sale in total and advanced to 590050. This tested the commit-to-ack race without stopping the deployed projector. A private Chromium context loaded 20 items from Vercel and paid for Kaju Katli at BLR-001 through CONFIRMED.
+
+## Inventory reservation contention
+
+Live OCI, Dec 27 IST. [Per-run requests, PostgreSQL commits and profile samples](loadtest/results/oci-reservations.json). All trials used Docker k6 on the second VM against public HTTPS with `MODE=smoke STRICT=1`. One iteration reserves a real unit on one SKU and checks out that hold. No pre-reservation. The payment mock used signed delayed callbacks and zero injected declines. The scenario excludes browsing and client-side status polls. The SKU is seeded without the optional flash flag. Flash admission intentionally limits each flagged SKU to 50 tickets/s on this deployment.
+
+**How contention changed.** Caddy used to distribute all reservations over three FastAPI replicas. Each replica formed small batches and competed for the same stock row. At 800 scheduled journeys/s the three queues averaged about two requests per SQL call. A short Python batching window helped, but CPU stayed high. Caddy now sends authenticated reservation POSTs to the inventory Go service. A Redis script checks the cached flash flag before charging the same IP and user limits as Python. Cache misses, flash sales, traced requests and compatibility cases still go through FastAPI. Both services use the same PostgreSQL function, including quantity checks, per-buyer limits, idempotent replays, expiry and outbox insertion. The Go service does not own any stock counters.
+
+The Go queue has one drain per active store/product pair in the process. It waits up to 5 ms from the first queued arrival for groups below 12. While a batch is in PostgreSQL, the next fills without holding the mutex. SQL receives ordered input arrays and the service waits for successful command completion before replying. Queues disappear when empty. The Go queue discards expired work before dispatch with 429 and Retry-After. Its budget is 500 ms and the in-flight limit is 512. Database timeouts after dispatch are ambiguous, so clients should retry with the same idempotency key. PostgreSQL still serializes decisions if multiple instances submit concurrently.
+
+Rates are unique orders per second. Active counts commits during arrivals. Overall includes the last confirmation. p95 is reserve and checkout HTTP time together. Dropped means k6 never issued the iteration. Fixed means RATE=0 with 128 concurrent clients over 60,000 iterations. Strict tests fail on any shedding, unexpected error or missed scheduled work.
+
+| Version | Rate | N | VUs | Dropped | Shed | Errors | Paid | Accepted/s | Active/s | Overall/s | Reserve p95 ms | Both p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original Python | 800 | 36000 | 128 | 592 | 350 | 0 | 35059 | 779 | 728 | 701 | 37.3 | 59 |
+| Python + 6 ms | 800 | 36000 | 128 | 108 | 22 | 0 | 35871 | 797 | 745 | 717 | 33.6 | 54 |
+| Go + 3 ms | 800 | 36000 | 128 | 82 | 74 | 0 | 35845 | 796 | 744 | 718 | 10.6 | 24 |
+| Go + 3 ms | fixed | 60000 | 128 | 0 | 39 | 0 | 59961 | 1732 | 1624 | 1510 | 62.2 | 129 |
+| One writer + 6 ms | fixed | 60000 | 128 | 0 | 121 | 3 | 59876 | 1517 | 1449 | 1345 | 65.9 | 140 |
+| Retained | fixed | 60000 | 128 | 0 | 0 | 0 | 60000 | 2118 | 1911 | 1706 | 42.7 | 89 |
+| Retained | 1500 | 90000 | 192 | 23970 | 148 | 0 | 65883 | 1092 | 1031 | 1010 | 183.9 | 443 |
+| Retained | 800 | 36000 | 128 | 65 | 0 | 0 | 35936 | 798 | 749 | 718 | 13.4 | 28 |
+| Retained | 3000 | 135000 | 256 | 50360 | 130 | 0 | 84511 | 1875 | 1717 | 1640 | 111.4 | 231 |
+| Retained | 500 | 30000 | 160 | 0 | 0 | 0 | 30000 | 498 | 476 | 461 | 9.9 | 18 |
+| Retained | 1000 | 60000 | 256 | 1307 | 11 | 0 | 58682 | 978 | 930 | 903 | 14.7 | 32 |
+| Two writers + 12 ms | 1000 | 60000 | 256 | 2156 | 44 | 0 | 57801 | 963 | 915 | 884 | 19.0 | 35 |
+| Retained | 750 | 45000 | 256 | 2612 | 22 | 0 | 42367 | 706 | 671 | 650 | 168.5 | 452 |
+
+All 661,792 accepted orders matched captures and confirmed reservations with zero oversell. The clean 60-second paced run at 500/s issued every scheduled iteration. It confirmed 28,633 during arrivals and all 30,000 after 4.94 s of drain. The retained 60,000-iteration fixed-count run and this paced run passed strict thresholds. The other eleven runs did not. The 1,000/s comparison rejected two writers and a longer wait because they shed more and settled fewer orders. The 750/s run saw WAL waits in all 33 samples. Variable stalls make a single run an unreliable estimate of longer-term capacity. A separate 5,000-request race for 500 units (bench-1798320462982) granted 500 and returned 4,500 sold-out responses.
+
+**Matched 800/s comparison.** Across 33 approximately one-second samples, inventory lock waits appeared in 27 snapshots before and 2 after. WALWrite waits appeared in 32 snapshots in both runs. Mean reservations per SQL call rose from 2.04 to 4.99. Reservation p95 fell 64%, with no 429s on the retained run. These are short sequential runs, not controlled disk benchmarks. k6 still dropped 65 iterations in that run.
+
+**What we retained.** The first Go version used a 3 ms delay only when a queue started. The single-writer arm used 6 ms, one writer per checkout stage and a longer queue budget. A three-request reservation batch hit its two-second SQL timeout. We restored four checkout lanes. The final version uses an age-based batch window and allows Caddy to keep up to 512 idle connections per upstream for reserve and checkout. Sampled gateway CPU per inserted order fell from roughly 888 to 470 µs between the first and final 128-client Go trials. Timing, CPU load and checkpoint phase all varied.
+
+**Ceiling.** The clean fixed-count run spent 28.33 s issuing reservations and checkouts plus 6.85 s draining confirmations. At a scheduled 3,000/s, 256 virtual users could not keep up. The live projector histogram recorded 169,229 events in the surrounding interval, all within two seconds. Profiling saw inventory locks in 23 and WAL writes waiting in 29 of 33 samples. The database alone used approximately 1.14 ms of CPU per inserted order, the gateway 0.53 ms. At 3,000/s the entire eight-vCPU machine has only 2.67 ms per order. Observed container CPU was about 3.33 ms per inserted order during the sample. This estimate excludes some drain work and is not a precise capacity model. Reaching the target requires less work across the whole pipeline.
