@@ -19,6 +19,7 @@ _CONFIRM = _CLAIM + "SELECT (inventory.confirm_reservation($1,$2,$3,$4,$5,$6)).o
 _RELEASE = _CLAIM + "SELECT (inventory.release_reservation($1,$2,$3,$4,$5,$6)).outcome FROM claimed"
 
 
+# Lock by ID before checking status. Filtering early can scan the entire expiry index.
 # Only the all-fresh, single-SKU case can take this path. Every version still
 # needs its own stock snapshot, even though the counter row is updated once.
 _CONFIRM_GROUP = """
@@ -26,13 +27,14 @@ WITH incoming AS (
     SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::uuid[], $5::text[])
         WITH ORDINALITY AS x(rid, oid, correlation, eid, trace, pos)
 ), locked AS MATERIALIZED (
-    SELECT r.*, x.pos, x.correlation, x.eid, x.trace
+    SELECT r.id, r.order_id, r.status, r.user_id, r.store_id, r.product_id, r.qty, r.epoch,
+        x.pos, x.correlation, x.eid, x.trace
     FROM reservations r JOIN incoming x ON r.id=x.rid AND r.order_id=x.oid
-    WHERE r.status='PENDING_PAYMENT'
     ORDER BY r.id FOR UPDATE OF r
 ), totals AS (
     SELECT store_id, product_id, epoch, sum(qty)::int AS units, count(*) AS n
-    FROM locked GROUP BY store_id, product_id, epoch HAVING count(*)=cardinality($1)
+    FROM locked WHERE status='PENDING_PAYMENT'
+    GROUP BY store_id, product_id, epoch HAVING count(*)=cardinality($1)
 ), claimed AS (
     INSERT INTO inbox(consumer,event_id)
     SELECT $6,eid FROM locked WHERE EXISTS(SELECT FROM totals)
@@ -46,17 +48,29 @@ WITH incoming AS (
 ), changed AS (
     UPDATE reservations SET status='CONFIRMED',updated_at=now()
     FROM locked l WHERE reservations.id=l.id AND EXISTS(SELECT FROM stock)
-    RETURNING reservations.id
+    RETURNING l.*
 ), snapshots AS (
-    SELECT l.*, (sum(l.qty) OVER (ORDER BY pos DESC)-l.qty)::int AS remaining,
-        row_number() OVER (ORDER BY pos DESC)-1 AS later
-    FROM locked l JOIN changed USING(id)
+    SELECT l.*, uuidv7() AS event_id, coalesce(nullif(l.correlation,''),uuidv7()::text) AS cid,
+        (sum(l.qty) OVER w-l.qty)::int AS remaining, row_number() OVER w-1 AS later
+    FROM changed l
+    WINDOW w AS (ORDER BY pos DESC)
 )
-SELECT inventory.write_event('reservation.confirmed',
-    ROW(s.store_id,s.product_id,s.total,s.available,s.held+r.remaining,s.confirmed-r.remaining,
-        s.unit_price_paise,s.is_flash,s.per_user_limit,s.epoch,s.version-r.later,s.updated_at)::inventory,
-    jsonb_build_object('reservation_id',r.id,'order_id',r.order_id,'user_id',r.user_id,
-        'qty',r.qty,'rereserved',false),r.correlation,r.eid::text,r.trace)
+INSERT INTO outbox(topic,key,event_type,payload,headers)
+SELECT 'inventory.events.v1', s.store_id||':'||s.product_id, 'reservation.confirmed',
+    jsonb_build_object(
+        'id',r.event_id, 'type','reservation.confirmed', 'source','inventory', 'time',now(),
+        'correlation_id',r.cid, 'causation_id',r.eid, 'schema_version',1,
+        'aggregate_id',s.store_id||':'||s.product_id, 'aggregate_version',s.version-r.later,
+        'data',jsonb_build_object(
+            'reservation_id',r.id, 'order_id',r.order_id, 'user_id',r.user_id,
+            'qty',r.qty, 'rereserved',false, 'store_id',s.store_id, 'product_id',s.product_id,
+            'stock',jsonb_build_object(
+                'total',s.total, 'available',s.available, 'held',s.held+r.remaining,
+                'confirmed',s.confirmed-r.remaining,
+                'version',s.version-r.later, 'epoch',s.epoch))),
+    jsonb_strip_nulls(jsonb_build_object(
+        'event_type','reservation.confirmed', 'event_id',r.event_id, 'correlation_id',r.cid,
+        'schema_version','1', 'has_order','1', 'traceparent',nullif(r.trace,'')))
 FROM snapshots r CROSS JOIN stock s ORDER BY r.pos
 """
 
@@ -84,12 +98,12 @@ class InventoryCommandHandler:
             if len({a[0] for a in args}) == len(args):
                 try:
                     async with self._db.transaction() as conn:
-                        rows = await conn.fetch(
+                        result = await conn.execute(
                             _CONFIRM_GROUP,
                             *([a[i] for a in args] for i in (0, 1, 3, 7, 5)),
                             CONSUMER_GROUP,
                         )
-                        if len(rows) != len(args):
+                        if result != f"INSERT 0 {len(args)}":
                             raise _RetryIndividually
                     return
                 except _RetryIndividually:

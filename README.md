@@ -2,7 +2,7 @@
 
 A festival drop of 50,000 units across 500 Bengaluru stores. Shoppers can browse 20 products, reserve one, pay through a mock provider and watch the order settle.
 
-**Live payment settlement.** The latest 108,000-order run accepted 3,160/s, confirmed 2,318/s during arrivals and settled 2,013/s including drain. Every capture matched stock with zero oversell. The 3,000/s paced tests dropped iterations. [PostgreSQL, gateway and checkpoint results](ARCHITECTURE.md#postgresql-and-gateway-profiling).
+**Live payment settlement.** With 108,000 pre-reserved orders and 128 concurrent clients, the retained configuration accepted 2,485/s, confirmed 2,249/s during arrivals and settled 2,222/s including drain. Every capture matched inventory with zero oversell. The paced tests missed 3,000/s. [Inventory and PostgreSQL results](ARCHITECTURE.md#inventory-confirmation-and-postgresql-writes).
 
 **Start with the [ten-minute architecture review](ARCHITECTURE.md#ten-minute-review)** for the inventory race, saga, diagram, data model and measurements. [Live store](https://blinkut-aiopen.vercel.app) · [Inventory API](https://harshith-aiopen.duckdns.org/docs/inventory.json) · [Events](https://harshith-aiopen.duckdns.org/docs/events.json)
 
@@ -60,6 +60,7 @@ Python services, PostgreSQL outboxes, Redpanda consumers, Redis admission, the N
 | Foundation and checkout | Coding agents helped scaffold services, implement SQL transitions and the payment saga. | Docker races, duplicate requests, decline and refund tests |
 | Load and recovery | Codex helped optimize batching, build k6 scenarios and test failure recovery. | Stock reconciliation, cache checks and consumer restart |
 | Festival demo | Codex helped build the UI, projections, Helm and incident tools. Gemini summarizes aggregate telemetry on demand. | Browser checkout and injected authentication errors |
+| Inventory and WAL profiling | Codex evaluated an external optimization guide, revised confirmation SQL and added stricter audits. | Rollback probes, Docker regressions and [public k6 runs](loadtest/results/oci-inventory-confirmation.json). |
 | OCI throughput round 2 | An AI engineering swarm proposed and implemented isolated candidates, prepared k6 tooling, and analyzed PostgreSQL and Go paths. | Separate OCI API/generator runs, ledger checks, rejected experiments and limitations in [the round-2 report](ARCHITECTURE.md#round-2-isolated-oci-checkout-throughput). |
 
 AI is outside the stock and payment decision paths. The application uses mock payments and evaluation endpoints for the competition.

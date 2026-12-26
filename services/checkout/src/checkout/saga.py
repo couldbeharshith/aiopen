@@ -121,7 +121,7 @@ async def publish_batch(conn: Connection, rows: list[Record], status: str):
     commands = [transition_events(row, status, None, row["version"])[0] for row in rows]
     await conn.execute(
         """INSERT INTO outbox(topic,key,event_type,payload,headers)
-           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::jsonb[], $5::jsonb[])""",
+           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::json[], $5::json[])""",
         [c.topic for c in commands],
         [c.partition_key for c in commands],
         [c.type for c in commands],

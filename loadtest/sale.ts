@@ -10,6 +10,7 @@ const n = Number(__ENV.N || (mode === "smoke" ? 5 : 500));
 const vus = Math.min(n, Number(__ENV.VUS || 32));
 const rate = Number(__ENV.RATE || 0);
 const festival = mode === "festival";
+const strict = mode === "smoke" || (__ENV.STRICT === "1" && mode !== "hammer");
 const stores = festival ? Number(__ENV.STORES || 500) : 1;
 const products = festival ? Number(__ENV.PRODUCTS || 20) : 1;
 const stock = festival ? 5 : mode === "hammer" ? Math.ceil(n / 10) : n;
@@ -49,8 +50,11 @@ export const options = {
   thresholds: {
     attempted: ["count==" + n],
     unexpected_errors: ["rate==0"], oversell: ["count==0"], mismatches: ["count==0"],
-    accepted: [mode === "smoke" ? "count==" + n : "count>0"],
-    ...(mode === "smoke" ? { confirmed: ["count==" + n] } : {}),
+    accepted: [strict ? "count==" + n : "count>0"],
+    ...(strict ? {
+      "http_reqs{name:checkout}": ["count==" + n],
+      confirmed: ["count==" + n], held: ["count==0"], shed: ["count==0"],
+    } : {}),
     ...(mode === "hammer" ? { held: ["count==" + stock] } : {}),
     ...(rate ? { dropped_iterations: ["count==0"] } : {}),
   },
@@ -212,7 +216,7 @@ export function handleSummary(data) {
     start_epoch_s: metric("sale_start_epoch_ms").min / 1000,
     end_epoch_s: metric("sale_start_epoch_ms").min / 1000 + seconds,
     active_seconds: seconds,
-    mode, stores, products, stock, vus, rate, attempted: count("attempted"),
+    mode, stores, products, stock, vus, rate, strict, attempted: count("attempted"),
     dropped: count("dropped_iterations"), accepted: count("accepted"),
     attempted_rps: count("attempted") / seconds, accepted_rps: count("accepted") / seconds,
     attempt_p95_ms: metric("attempt_ms")["p(95)"],

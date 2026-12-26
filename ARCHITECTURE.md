@@ -699,3 +699,50 @@ The repeat returned 108,000 successes with 35.2 ms p95 and reconciled every paym
 The 30-second paced test at 3,000/s with 160 clients admitted 85,968 orders and k6 reported 4,033 dropped iterations. All issued requests succeeded. The database confirmed 32,198 orders during arrivals (1,073/s) and completed the rest in 18.66 seconds (1,766/s overall). A sample during the burst showed 38,922 orders in CONFIRMING, 9,559 awaiting payment and 29,894 confirmed. This is why we separately tested the inventory and checkout event batch size.
 
 A separate 60,000-order run increased the inventory and checkout consumer limit from 96 to 256 events. It settled 2,081/s including drain versus 2,253/s in the earlier 96-event relay trial. We restored 96. The two trials also differed in checkpoint history and writeback settings.
+
+## Inventory confirmation and PostgreSQL writes
+
+On Dec 26 we tested the supplied optimization notes against f82270b on the existing 4 OCPU OCI host. The generator ran Docker k6 1.3.0 over public HTTPS from the separate 2 OCPU VM. Each checkout uses a pre-reserved unit on one SKU. Payment delay stayed at 0.5–5 s, with decline probability zero for throughput runs. PostgreSQL synchronous commit stayed on.
+
+The old grouped confirmation query sometimes scanned the partial expiry index to find pending reservations. One plan examined 21,182 entries for 96 IDs. We now lock the matching reservations in ID order, materialize them and only then evaluate payment state. The fast path requires a complete set of fresh claims for one SKU and epoch. A mismatch rolls back the transaction before the single-command fallback. One ordered insert emits every version, with a reverse running quantity sum to reconstruct intermediate stock. Run `docker compose exec -T inventory-worker python - < scripts/check_confirmations.py` for a rollback-only check with shuffled IDs, mixed quantities, decoded events and duplicate delivery.
+
+| 96-command rollback probe | Three SQL times in ms |
+| --- | --- |
+| Original | 40.782, 24.238, 26.624 |
+| Ordered bulk outbox alone | 26.765, 22.620, 20.266 |
+| Primary key locks alone | 5.700, 5.006, 4.829 |
+| Both | 4.144, 4.133, 4.937 |
+
+Checkout outbox heap records accounted for 105 MB of a 355 MB WAL sample. The relay forwards JSON without field searches. In a separate 15,000-row rollback probe, changing JSONB to JSON reduced median insert time from 94.3 to 59.5 ms, read time from 29.9 to 8.3 ms and WAL from 15.90 to 14.58 MB. The 60k live comparison showed mixed results. Drain the checkout outbox before applying migration 20261226193000, which rewrites the table. Recreate checkout workers, API and ingress to refresh prepared statements. We reverted a separate experiment constructing checkout events in SQL because it added database work without a clear gain.
+
+### Public comparisons
+
+All rates are orders per second. Active counts unique CONFIRMED commit timestamps between the first and last k6 scenario timestamps. Overall includes the tail through the last confirmation. The complete [measurements](loadtest/results/oci-inventory-confirmation.json) include individual seconds, run IDs, errors and ledger totals.
+
+| Fixed count and clients | Change | Accepted | Active | Overall | Drain s | Checkout p95 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 60k / 80 | f82270b | 3,086 | 1,236 | 1,714 | 15.56 | 36.4 |
+| 60k / 80 | Same with equal shares | 3,076 | 1,621 | 2,183 | 7.98 | 38.2 |
+| 60k / 80 | Inventory change, equal | 2,808 | 2,461 | 2,271 | 5.05 | 42.6 |
+| 60k / 80 | Inventory change, original | 3,137 | 2,276 | 2,483 | 5.04 | 35.7 |
+| 60k / 80 | Inventory + checkout JSON, original | 3,048 | 2,348 | 2,426 | 5.05 | 36.4 |
+| 60k / 80 | Both, equal (retained) | 2,828 | 2,442 | 2,284 | 5.05 | 44.5 |
+| 60k / 80 | Both, equal + 200 µs commit delay | 2,866 | 2,471 | 2,299 | 5.16 | 41.7 |
+| 108k / 128 | Inventory change, original | 3,891 | 1,312 | 1,786 | 32.73 | 46.6 |
+| 108k / 128 | Both, intermediate | 3,281 | 1,791 | 1,913 | 23.54 | 52.3 |
+| 108k / 128 | Both, equal (retained) | 2,485 | 2,249 | 2,222 | 5.16 | 69.3 |
+
+Original production CPU shares favored gateway, Redis, ingress and attach 65,536 to 256 over settlement. Intermediate used 2,048 to 1,024 and kept background consumers at 256 on CPUs 6–7. Equal assigns all these roles 1,024 shares on CPUs 0–7. PostgreSQL kept 8,192 throughout. Leave both CPU lists blank on other hosts to allow all CPUs. We kept equal shares for the shorter backlog on the long run, accepting slower admission. The gain from adding commit delay was below 1% overall in one pair, so we reset it. Checkpoint history varied across runs. The long original-shares test overlapped a 4.05 s checkpoint sync. These are sequential observations, not isolated causal estimates.
+
+### Paced verification
+
+Use `MODE=checkout N=90000 RATE=3000 VUS=160 STRICT=1` on the dedicated generator. The earlier baseline accepted 2,864/s and confirmed 1,073/s during arrivals (1,766/s overall). Two runs with the retained settings produced the following results. Both failed the scheduled-arrival thresholds.
+
+| Run | Issued and confirmed | k6 dropped | Accepted/s | Active/s | Overall/s | Drain s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| bench-1798312844281 | 58,776 | 31,227 | 1,951 | 1,757 | 1,530 | 8.28 |
+| bench-1798313197368 | 83,183 | 6,818 | 2,771 | 2,486 | 2,371 | 5.06 |
+
+k6 reported slightly more dropped iterations than unused reservations. After TTL expiry 31,224 and 6,817 units respectively were available. Both runs passed `CHECK_PROJECTIONS=1` on loadtest/reconcile.sh, including captures, reservations, stock versions, sales and notification recipients. A separate 5,000-request hammer on 500 units granted 500 and returned 4,500 sold-out responses. Zero oversell in every run.
+
+The repeat reached 3,000 confirmations/s in 8 of 29 full seconds. Sampling active client backends every 100 ms across those full seconds found 2,183 of 3,051 observations in WALWrite or WalWrite. These include lock waiters and the writer doing I/O. They do not measure disk utilization. Next isolate the number of durable commits per checkout, particularly the separate key binding, attachment and order writes. Preserve crash recovery and retry semantics. Sustained 3,000 confirmations/s remains open.

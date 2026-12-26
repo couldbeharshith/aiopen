@@ -1,5 +1,5 @@
 x-background: &background
-  cpu_shares: 256
+  cpu_shares: 1024
   cpuset: "${WORKER_CPUS:-}"
 
 # Optional: separate payment/stock settlement from projection work. Unset keeps existing placement.
@@ -15,13 +15,13 @@ services:
   notifier: *background
   catalog-projector: *background
   checkout-ingress:
-    cpu_shares: 65536
+    cpu_shares: 1024
     environment:
       INVENTORY_ATTACH_TIMEOUT_MS: "${INGRESS_ATTACH_TIMEOUT_MS:-3000}"
   inventory-attach:
-    cpu_shares: 65536
+    cpu_shares: 1024
   gateway:
-    cpu_shares: 65536
+    cpu_shares: 1024
     environment:
       GATEWAY_PROTOCOLS: "h1 h3"
       GOGC: "300"
@@ -35,7 +35,7 @@ services:
   postgres:
     ports: !reset []
   redis:
-    cpu_shares: 65536
+    cpu_shares: 1024
     ports: !reset []
   redpanda:
     ports: !reset []

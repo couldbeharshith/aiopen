@@ -153,3 +153,5 @@ Verified 108,000 checkouts over 31.63 s and a 5,000-attempt contention test for 
 Dec 26. Deployed HTTP probes and compared saga CPU placement on OCI. See [live settlement](ARCHITECTURE.md#live-settlement-comparison). Next measure a longer paced workload and profile the gateway and PostgreSQL during the same interval. Sustained 3,000 confirmations/s remains open.
 
 Dec 26 profiling. The 108,000-order repeat confirmed all with zero oversell, at 2,318/s during arrivals and 2,013/s including drain. Both paced durations missed 3,000/s. Next isolate time in the single-SKU inventory consumer and measure checkpoint tail latency independently. See [all trials](ARCHITECTURE.md#postgresql-and-gateway-profiling).
+
+Dec 27 IST. [Inventory confirmation and PostgreSQL writes](ARCHITECTURE.md#inventory-confirmation-and-postgresql-writes) deployed and reconciled. Next isolate WAL flushes per order under equal CPU shares. Keep both failed paced runs in the evidence. Verify the Jan migration backup includes checkout migration 20261226193000.
