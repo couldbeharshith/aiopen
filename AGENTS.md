@@ -4,6 +4,8 @@ The hiring challenge rewards zero oversell, sustained checkout throughput and a 
 
 ## New thread handoff
 
+Dec 27 verification. Use [the public capacity checks](ARCHITECTURE.md#public-capacity-checks) to distinguish one-SKU reserve plus checkout from pre-reserved admission. Strict k6 thresholds include unissued iterations. A full browser purchase passed in a fresh private Chromium context. Run crash tests with an isolated consumer group and disposable projection database. Do not disturb the live projector.
+
 Test services/ops_copilot/tests/test_incident.py alongside live ops checks. The logs-only fallback must handle missing Prometheus windows.
 
 **Dec 27 live checkpoint.** Start with [WAL bytes per order](ARCHITECTURE.md#wal-bytes-per-order). All eight trials reconciled. At 120 clients the live system confirmed 2,871/s during arrivals and 2,604/s with drain. At 144 clients WAL writes stalled and overall throughput fell to 1,778/s. Profile disk, checkpoint and Redpanda contention together. Retain synchronous durability. The warm interval alone exceeded 3,000/s on the 96k run.

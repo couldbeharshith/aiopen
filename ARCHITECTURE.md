@@ -821,3 +821,27 @@ All 576,000 matched confirmations, captures and reservations with zero oversell 
 At 120 clients, 86,807 orders committed during 30.231 s of arrivals. The 24 complete seconds after the maximum 5 s callback delay averaged 3,221/s, with 20 seconds at or above 3,000. **The full-window target remains open.** At 144 clients checkout outbox depth reached 84,827 near the end of arrivals. At epoch 1798317202, 26 sessions waited for WAL writes with no write count change across 0.8 s. Payment retries occurred and the backlog drained. This explains part of the stall, without establishing its underlying storage cause. Avoid increasing concurrency to chase admission. Next isolate disk latency under checkpoint load against broker I/O.
 
 Use Docker k6 with MODE=checkout STRICT=1 RATE=0, N and VUS from the table. Use the settlement audit and loadtest/wal.sh sample as above. Before WAL recycling, pipe the script to `docker compose exec -T -u postgres postgres sh -s -- relations START_LSN END_LSN` using samples bracketing the first request and final confirmation. It groups records by first referenced public relation using current database and file IDs. Avoid DDL between measurement and analysis. Totals exclude unmapped records. The measurement window excludes pre-reservation and may end before asynchronous projections finish.
+
+## Public capacity checks
+
+Dec 27 IST, revision a71e400. [Complete k6 summaries, commit counts and catalog buckets](loadtest/results/oci-capacity.json). The separate OCI generator ran Docker k6 1.3.0 against the public HTTPS endpoint. Each run used one hot product, one unit per iteration, 1,000 test identities and normal signed callbacks with simulated declines set to zero. No configuration changes between runs.
+
+- `smoke` makes a live reservation and then checks out, without browsing or polling. `checkout` pre-reserves before starting the clock. Use loadtest/sale.ts with STRICT=1, MODE, N, VUS and RATE as shown (fixed means RATE=0). k6 dropped iterations were never issued. Shed counts are explicit HTTP 429 replies with Retry-After. Every paced run with either fails the strict threshold.
+- Active measures PostgreSQL confirmation commits during arrivals. Warm averages complete seconds after 5 s. Overall includes the final payment drain. Rates are orders/s. p95 is elapsed ms per issued iteration, including both calls for a successful smoke iteration. The first two runs included light stock probes. Part of the 500/s test overlapped reconciliation of the preceding run and an isolated recovery drill. These are short live trials, not a guaranteed limit.
+
+| Mode | N | VUs | Rate | Dropped | Shed | Paid | Accepted/s | Active | Warm | Overall | p95 | Drain s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| smoke | 9000 | 48 | 150 | 0 | 0 | 9000 | 150.0 | 142.6 | 149.9 | 138.3 | 11 | 5.07 |
+| smoke | 22500 | 100 | 250 | 0 | 24 | 22476 | 249.7 | 242.0 | 249.8 | 236.3 | 14 | 5.10 |
+| smoke | 27000 | 100 | 300 | 0 | 15 | 26985 | 299.8 | 290.3 | 299.9 | 284.4 | 15 | 4.86 |
+| smoke | 45000 | 64 | 500 | 7300 | 1332 | 36368 | 404.0 | 388.2 | 398.1 | 382.6 | 278 | 5.05 |
+| checkout | 108000 | 30 | fixed | 0 | 0 | 108000 | 2028.0 | 1913.0 | 2007.7 | 1850.8 | 21 | 5.10 |
+| checkout | 120000 | 170 | 2000 | 12314 | 0 | 107687 | 1767.4 | 1676.5 | 1812.1 | 1631.3 | 42 | 5.08 |
+
+All 310,516 accepted orders matched confirmed inventory and captured payments. Zero oversell and zero unexpected HTTP errors. The 150/s run passed all strict thresholds. The 250/s and 300/s runs both shed a small number of reservations.
+
+At 30 clients, pre-reserved checkout completed every order in 58.35 seconds including drain. After the initial payment window the slowest rolling ten seconds averaged 1,710 confirmations/s. In the 300/s reserve-plus-checkout test the same measure was 293/s. The 500/s trial is not sustainable at that client count. The 2,000/s scheduled checkout test also missed its target despite every issued request succeeding.
+
+**Catalog and recovery.** During the 500/s test, 34 independent probes timed a public HTTPS reservation until the new quantity appeared in the store listing, polling every 100 ms. The maximum was 1.159 s. Global projector histograms included 84,501 of 85,123 events within two seconds and all within five. At 300/s all 55,233 observed events projected within half a second. Histogram windows include surrounding activity.
+
+An isolated consumer used a separate Redpanda group and disposable PostgreSQL database. It exited immediately after the real catalog projection committed and before acknowledging partition 0 offset 590049. The next process resumed at that offset, projected exactly one sale in total and advanced to 590050. This tested the commit-to-ack race without stopping the deployed projector. A private Chromium context loaded 20 items from Vercel and paid for Kaju Katli at BLR-001 through CONFIRMED.
