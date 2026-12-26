@@ -2,6 +2,14 @@
 
 Check off verified work as it lands. Keep production evidence separate from local runs.
 
+## Dec 27 · Submission check against the screenshots
+
+- M1–M3. Live contracts cover the six routes and 15 event schemas. Checked evaluation configuration, authenticating with seeded users, hold expiry, duplicate checkout, mixed quantities, signed payment validation and a 5,000-request race. The live benchmark uses zero simulated declines. Decline and timeout compensation were exercised separately in Docker.
+- M4–M6. The two largest runs matched stock projections, sales and notification recipients after drain. Waiting room and user limits passed. See [WAL measurements](ARCHITECTURE.md#wal-bytes-per-order) for public k6 results. Sustained 3,000 confirmations/s and projection latency under peak load remain unproven.
+- M7. Checked Grafana health, injected three unauthorized requests and verified counters, correlated logs and the incident answer. G1 recovery and G2 replay tooling exist. Repeat the failure drill separately from benchmarks.
+- Bonus. Live nearest-store lookup returned stock. Restock returned an empty list for the sampled store. Docker tests cover sales-based suggestions. Helm has only been linted and rendered.
+- GitHub public, created Dec 22 after unlock, commits across five or more dates. Anonymous storefront HTTP 200. Check the full journey in incognito before submitting. Verify the final history scan. Submit by Dec 27 at 23:59 IST. Links lock on submission. Migrate Jan 18–19 before OCI credits expire and keep both links available through Jan 31.
+
 ## Dec 22–23 · Foundation and Phase 1
 - [x] Git, Docker, CI, auth, event registry, PostgreSQL outbox, inbox and Redpanda.
 - [x] Inventory, evaluation hooks, TTL, contention and replay after sellout.

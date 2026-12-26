@@ -62,7 +62,7 @@ Inventory issues Ed25519 access tokens through the eval hook or POST /api/auth/d
 | Owner | Tables and keys |
 |---|---|
 | Inventory | stores, products, inventory keyed by (store_id, product_id), reservations by UUID with user, quantity, epoch, status, expiry and optional order. |
-| Checkout | checkout_keys keyed by (user_id, key) binds a reservation. orders has a deterministic UUIDv5, unique reservation, immutable amount in paise, status, version, deadline, action and run_at. |
+| Checkout | checkout_keys keyed by (user_id, key) binds a reservation. orders has a deterministic [UUIDv8 or legacy UUIDv5](#wal-bytes-per-order), unique reservation, immutable amount in paise, status, version, deadline, action and run_at. |
 | Payments | intents keyed by order_id, unique event_id, amount, status, attempts and next delivery time. |
 | Inventory and checkout | Local outbox for committed events and inbox keyed by (consumer, event_id). |
 
@@ -791,3 +791,31 @@ The live Redis service uses a 256 MiB limit, volatile-lru eviction and an append
 Kept the original configuration. One shared writer cut commit records per order from 1.200 to 0.505 but left the WAL write count slightly higher. PostgreSQL already amortizes writes across parallel transactions. The notification variant gained 1.5% overall in one run but fell slightly during arrivals and coupled failures across partitions.
 
 The 160-client test exceeded 3,000 confirmations/s in 8 of 27 full seconds. Final settlement took another 14.94 seconds. An early measurement counted only 90,160 orders while inventory already showed 96,000 confirmations. Use `loadtest/settlement.sh RUN START END EXPECTED` with the expected count as the fourth argument. The script now reads both reports in one repeatable-read snapshot and fails if timestamps are missing or the count differs. The corrected rerun matched 96,000 and the negative check rejected 96,001.
+
+## WAL bytes per order
+
+For the Dec 27 pass we compared PostgreSQL WAL records, full-page images and container CPU across the original services. The 60k baseline used approximately 1,212 µs of database CPU, 303 µs of checkout ingress and 247 µs of gateway CPU per order. These are cgroup deltas, not response times. They include some background and reconciliation work. The live k6 tests used a separate OCI generator, one pre-reserved SKU over HTTPS, synchronous commit, normal fsync, signed callbacks delayed 0.5–5 seconds and zero simulated declines.
+
+- **Order updates.** In a rollback experiment on 20,000 fresh orders, lease, capture and confirmation updates generated 31.41 MB of WAL at default packing, 27.50 MB at fillfactor 75 and 23.60 MB at 55. We kept 55 for new pages. More free space allows more same-page updates but can increase table size. The status and scheduling indexes still require index maintenance. We rejected a generated deadline column requiring a rewrite. An action-only index would miss pending single-payment orders with cleared actions.
+- **Index locality.** For UUIDv7 reservations from 2026-12-26 20:18 UTC, both Go and Python change only the version nibble to UUIDv8 for the order. The timestamp and random bits stay intact. The previous UUIDv5 derivation still applies to older reservations and other UUID versions. Both paths were deployed before the boundary. The reservation time decides on every retry. Preserve the boundary across migrations. The mapping is reversible, so every order read still checks ownership. On the baseline, full-page images for order and payment primary keys accounted for about 115 MB combined. The first ordered-ID run reduced these to under 0.1 MB combined, although other tables generated more images. Checkpoint timing varies.
+- **Outbox.** Inline LZ4 compression at a 512-byte target brought little benefit and was reverted. Checkout now stores a complete event once. The relay reconstructs redundant transport headers from that envelope, retaining trace context and any explicit overrides. Full-header rows still work. Deploy the new checkout relay before new producers. Drain compact rows before rolling back a relay. Keep the new ID mapping on rollback. Checkout outbox record bytes fell from 3,080 to 2,532 per order in adjacent runs. Property tests compare the reconstructed headers with the event library.
+- **Observability.** The Go paths now expose route, service, method and status metrics with the Python latency buckets. Structured errors reach Loki through Vector. The incident endpoint compared Prometheus windows and returned three injected 401s with the expected correlation ID. Gemini returned an analysis on retry. When the provider was unavailable, telemetry was still accessible. The fallback now compares windows and suggests a check for the most common sampled status.
+
+[Eight public runs, per-second commits and WAL breakdowns](loadtest/results/oci-wal-bytes.json). Each row after the compression trial builds on the previous retained change. Rates are unique orders per second. Active counts commits from the first request through the last HTTP response. Overall includes the final drain. p95 measures checkout HTTP latency in ms. WAL is cluster bytes per accepted order.
+
+| Change | Orders / clients | Accepted | Active | Overall | p95 | Drain s | WAL B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| dd8e240 | 60k / 80 | 2779.1 | 2388.1 | 2250.8 | 43.8 | 5.07 | 13277 |
+| LZ4 (reverted) | 60k / 80 | 2524.4 | 2180 | 2080.4 | 47.6 | 5.07 | 14662 |
+| Ordered IDs | 60k / 80 | 2637.2 | 2233.3 | 2152.9 | 44 | 5.12 | 14091 |
+| Go metrics | 60k / 80 | 2999.4 | 2556.2 | 2392.4 | 40.3 | 5.08 | 10785 |
+| Compact headers | 60k / 80 | 2877.4 | 2461.3 | 2314.4 | 42.2 | 5.07 | 10287 |
+| Page space | 60k / 80 | 3060.4 | 2630.3 | 2442.2 | 38.7 | 4.96 | 10259 |
+| Final | 96k / 120 | 3175.5 | 2871.5 | 2604.4 | 57.7 | 6.63 | 10440 |
+| Final | 120k / 144 | 3091 | 1725.1 | 1778.3 | 64.8 | 28.66 | 10339 |
+
+All 576,000 matched confirmations, captures and reservations with zero oversell and no unexpected HTTP errors. Both larger runs also matched catalog stock, sales and recipients. A separate 64-client race (bench-1798317371998) returned 500 holds and 4,500 sold-out responses for 500 units. The 80-client baseline to page-space comparison reduced total WAL by 22.7%, and attributed record bytes excluding images from 11,031 to 10,238 (7.2%). These are sequential trials with different checkpoint phases. Individual changes cannot be credited with the full speedup.
+
+At 120 clients, 86,807 orders committed during 30.231 s of arrivals. The 24 complete seconds after the maximum 5 s callback delay averaged 3,221/s, with 20 seconds at or above 3,000. **The full-window target remains open.** At 144 clients checkout outbox depth reached 84,827 near the end of arrivals. At epoch 1798317202, 26 sessions waited for WAL writes with no write count change across 0.8 s. Payment retries occurred and the backlog drained. This explains part of the stall, without establishing its underlying storage cause. Avoid increasing concurrency to chase admission. Next isolate disk latency under checkpoint load against broker I/O.
+
+Use Docker k6 with MODE=checkout STRICT=1 RATE=0, N and VUS from the table. Use the settlement audit and loadtest/wal.sh sample as above. Before WAL recycling, pipe the script to `docker compose exec -T -u postgres postgres sh -s -- relations START_LSN END_LSN` using samples bracketing the first request and final confirmation. It groups records by first referenced public relation using current database and file IDs. Avoid DDL between measurement and analysis. Totals exclude unmapped records. The measurement window excludes pre-reservation and may end before asynchronous projections finish.

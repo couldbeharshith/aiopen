@@ -57,8 +57,14 @@ def new_event_id() -> uuid.UUID:
     return uuid_utils.compat.uuid7()
 
 
+# Cutover by reservation time (2026-12-26 20:18 UTC), never by retry time.
+_ORDERED_FROM = uuid.UUID("01a2b400-c8c0-7000-8000-000000000000")
+
+
 def order_id_for(reservation_id: uuid.UUID) -> uuid.UUID:
-    """Deterministic order id, so every checkout of one reservation targets the same order."""
+    """Map UUIDv7 holds into UUIDv8 without losing time order or random bits."""
+    if reservation_id.version == 7 and reservation_id >= _ORDERED_FROM:
+        return uuid.UUID(int=reservation_id.int + (1 << 76))
     return uuid.uuid5(ORDER_NAMESPACE, str(reservation_id))
 
 

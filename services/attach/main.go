@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -78,23 +77,7 @@ SELECT outcome, to_jsonb(r) - 'outcome' ||
  jsonb_build_object('amount_paise', qty * unit_price_paise)
 FROM inventory.attach_reservation($1,$2,$3,make_interval(secs => $4)) r`
 
-type metrics struct {
-	requests, failures, nanos atomic.Uint64
-	prefix                    string
-}
-
-func (m *metrics) serve(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	fmt.Fprintf(w, "%s_requests_total %d\n%[1]s_failures_total %[3]d\n%[1]s_duration_seconds_sum %[4]f\n", m.prefix,
-		m.requests.Load(), m.failures.Load(), float64(m.nanos.Load())/1e9)
-}
-
 func (s *server) attach(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
-	defer func() {
-		s.metrics.requests.Add(1)
-		s.metrics.nanos.Add(uint64(time.Since(start)))
-	}()
 	if !s.authorized(r.Header.Get("Authorization")) {
 		http.Error(w, "Unauthorized", 401)
 		return
@@ -115,7 +98,6 @@ func (s *server) attach(w http.ResponseWriter, r *http.Request) {
 	cancel()
 	if err != nil {
 		w.Header().Set("Retry-After", "1")
-		s.metrics.failures.Add(1)
 		http.Error(w, "Overloaded", 429)
 		return
 	}
@@ -126,8 +108,6 @@ func (s *server) attach(w http.ResponseWriter, r *http.Request) {
 	var response []byte
 	err = conn.QueryRow(ctx, attachSQL, id, *body.Order, *body.User, float64(s.hold)).Scan(&outcome, &response)
 	if err != nil {
-		s.metrics.failures.Add(1)
-		slog.Error("attach failed", "correlation_id", r.Header.Get("X-Correlation-ID"))
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "Database unavailable", 503)
 		return
@@ -143,7 +123,6 @@ func (s *server) attach(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Idempotent-Replayed", "true")
 	case "ATTACHED":
 	default:
-		s.metrics.failures.Add(1)
 		http.Error(w, "Unknown outcome", 500)
 		return
 	}
@@ -189,12 +168,12 @@ func main() {
 	mux := http.NewServeMux()
 	s.metrics.prefix = "inventory_attach"
 	if checkoutMode {
-		mux.HandleFunc("POST /api/checkout", newCheckout(db, &s.metrics))
+		s.metrics.post(mux, "checkout", "/api/checkout", newCheckout(db))
 		s.metrics.prefix = "checkout_ingress"
 	} else {
 		s.db = db
-		mux.HandleFunc("POST /internal/reservations/attach", s.attachMany)
-		mux.HandleFunc("POST /internal/reservations/{id}/attach", s.attach)
+		s.metrics.post(mux, "inventory", "/internal/reservations/attach", s.attachMany)
+		s.metrics.post(mux, "inventory", "/internal/reservations/{id}/attach", s.attach)
 	}
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if db.Ping(r.Context()) != nil {

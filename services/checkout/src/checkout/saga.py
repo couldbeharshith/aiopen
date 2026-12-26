@@ -2,6 +2,7 @@ from asyncpg import Record
 from prometheus_client import Counter
 
 from common import events
+from common.context import current_trace_context
 from common.db import Connection, Database
 from common.kafka.consumer import ConsumedEvent, Subscription
 from common.outbox import OutboxWriter
@@ -118,15 +119,17 @@ async def settle_captures(db: Database, batch: list[PaymentEvent]) -> None:
 
 
 async def publish_batch(conn: Connection, rows: list[Record], status: str):
+    trace = current_trace_context()
+    headers = {"traceparent": trace.traceparent} if trace else {}
     commands = [transition_events(row, status, None, row["version"])[0] for row in rows]
     await conn.execute(
         """INSERT INTO outbox(topic,key,event_type,payload,headers)
-           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::json[], $5::json[])""",
+           SELECT e.*, $5::json FROM unnest($1::text[], $2::text[], $3::text[], $4::json[]) e""",
         [c.topic for c in commands],
         [c.partition_key for c in commands],
         [c.type for c in commands],
         [c.to_bytes() for c in commands],
-        [c.kafka_headers() for c in commands],
+        headers,
     )
 
 

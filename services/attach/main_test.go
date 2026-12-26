@@ -12,7 +12,19 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 )
+
+func TestOrderIDCutover(t *testing.T) {
+	old := uuid.MustParse("01a2b400-c8bf-7fff-bfff-ffffffffffff")
+	if orderIDFor(old) != uuid.NewSHA1(namespace, []byte(old.String())) {
+		t.Fatal("legacy retry changed order")
+	}
+	id := uuid.MustParse("01a2b400-c8c0-7abc-9abc-000000000012")
+	if orderIDFor(id).String() != "01a2b400-c8c0-8abc-9abc-000000000012" {
+		t.Fatal("ordered mapping changed")
+	}
+}
 
 func TestServiceToken(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(nil)
@@ -108,5 +120,23 @@ func TestCancelledWriterSkipsQueue(t *testing.T) {
 	case job := <-w:
 		job.done <- nil
 		t.Fatal("cancelled request reached the database queue")
+	}
+}
+
+func TestCheckoutMetrics(t *testing.T) {
+	m := metrics{prefix: "checkout_ingress"}
+	mux := http.NewServeMux()
+	m.post(mux, "checkout", "/api/checkout", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(429) })
+	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/api/checkout", nil))
+	rec := httptest.NewRecorder()
+	m.serve(rec, nil)
+	for _, line := range []string{
+		`http_requests_total{service="checkout",route="/api/checkout",method="POST",status="429"} 1`,
+		`http_request_duration_seconds_bucket{service="checkout",route="/api/checkout",method="POST",status="429",le="+Inf"} 1`,
+		"checkout_ingress_failures_total 0",
+	} {
+		if !bytes.Contains(rec.Body.Bytes(), []byte(line)) {
+			t.Errorf("missing %s", line)
+		}
 	}
 }

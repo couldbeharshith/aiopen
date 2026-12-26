@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -11,6 +12,7 @@ from common.events import (
     INVENTORY_CATALOG_TOPIC,
     INVENTORY_COMMANDS_TOPIC,
     INVENTORY_EVENTS_TOPIC,
+    ORDER_NAMESPACE,
     ConfirmReservation,
     EventData,
     InventoryEventData,
@@ -33,7 +35,9 @@ from common.events import (
     StoreUpserted,
     decode_envelope,
     make_envelope,
+    order_id_for,
 )
+from common.relay import delivery_headers
 
 BIGINT_MAX = 2**63 - 1
 
@@ -210,6 +214,10 @@ def test_property_15_envelope_round_trip_and_keying(
     expected_key, expected_topic = expected_key_and_topic(data)
 
     raw = envelope.to_bytes()
+    headers = envelope.kafka_headers("trace")
+    assert delivery_headers(headers, raw) == headers
+    if not isinstance(data, InventoryEventData):
+        assert delivery_headers({"traceparent": "trace"}, raw) == headers
     decoded = decode_envelope(raw)
 
     assert decoded == envelope
@@ -221,3 +229,10 @@ def test_property_15_envelope_round_trip_and_keying(
     assert envelope.aggregate_id == expected_key
     if isinstance(data, InventoryEventData) and aggregate_version is None:
         assert envelope.aggregate_version == data.stock.version
+
+
+def test_order_id_cutover():
+    old = uuid.UUID("01a2b400-c8bf-7fff-bfff-ffffffffffff")
+    assert order_id_for(old) == uuid.uuid5(ORDER_NAMESPACE, str(old))
+    hold = uuid.UUID("01a2b400-c8c0-7abc-9abc-000000000012")
+    assert str(order_id_for(hold)) == "01a2b400-c8c0-8abc-9abc-000000000012"

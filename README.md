@@ -2,7 +2,7 @@
 
 A festival drop of 50,000 units across 500 Bengaluru stores. Shoppers can browse 20 products, reserve one, pay through a mock provider and watch the order settle.
 
-**Live payment settlement.** With 108,000 pre-reserved orders and 128 concurrent clients, the retained configuration accepted 2,485/s, confirmed 2,249/s during arrivals and settled 2,222/s including drain. Every capture matched inventory with zero oversell. The paced tests missed 3,000/s. [Inventory and PostgreSQL results](ARCHITECTURE.md#inventory-confirmation-and-postgresql-writes).
+**Live payment settlement.** With 96,000 pre-reserved orders and 120 clients, public HTTPS checkout accepted 3,176/s, confirmed 2,871/s during arrivals and settled 2,604/s including drain. At 144 clients overall throughput fell to 1,778/s. All eight trials reconciled with zero oversell. Sustained 3,000 confirmations/s remains open. [Measurements and trade-offs](ARCHITECTURE.md#wal-bytes-per-order).
 
 **Start with the [ten-minute architecture review](ARCHITECTURE.md#ten-minute-review)** for the inventory race, saga, diagram, data model and measurements. [Live store](https://blinkut-aiopen.vercel.app) · [Inventory API](https://harshith-aiopen.duckdns.org/docs/inventory.json) · [Events](https://harshith-aiopen.duckdns.org/docs/events.json)
 
@@ -35,7 +35,7 @@ From the repository root in a POSIX shell, run
 docker compose build checks
 mkdir -p secrets
 docker compose run --rm --no-deps -v "$PWD/secrets:/app/secrets" checks sh -ec 'umask 077; python scripts/gen_keys.py; chown 10001:10001 /app/secrets/*'
-docker compose build inventory-api checkout-api catalog-api notifier payment-mock ops-copilot
+docker compose build inventory-attach inventory-api checkout-api catalog-api notifier payment-mock ops-copilot
 docker compose up -d --no-build --wait
 docker compose exec -T postgres psql -U inventory -v ON_ERROR_STOP=1 < scripts/festival.sql
 docker build -t blinkut/web:local web
@@ -57,6 +57,7 @@ Python services, PostgreSQL outboxes, Redpanda consumers, Redis admission, the N
 
 | Stage | AI assistance | Verification |
 | --- | --- | --- |
+| WAL and observability | Codex profiled index writes, changed order ID locality and header storage, and instrumented Go requests. | [Eight OCI runs](loadtest/results/oci-wal-bytes.json), Docker regressions, injected HTTP failures and live incident analysis. |
 | Foundation and checkout | Coding agents helped scaffold services, implement SQL transitions and the payment saga. | Docker races, duplicate requests, decline and refund tests |
 | Load and recovery | Codex helped optimize batching, build k6 scenarios and test failure recovery. | Stock reconciliation, cache checks and consumer restart |
 | Festival demo | Codex helped build the UI, projections, Helm and incident tools. Gemini summarizes aggregate telemetry on demand. | Browser checkout and injected authentication errors |

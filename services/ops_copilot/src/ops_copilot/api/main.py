@@ -88,6 +88,33 @@ async def investigate(end):
     }
 
 
+def telemetry_summary(evidence, errors):
+    def estimate(key):
+        values = evidence[key]
+        if not isinstance(values, dict) or not values:
+            return "unknown"
+        return str(round(sum(n for code, n in values.items() if code.startswith(("4", "5")))))
+
+    summary = (
+        f"Estimated checkout errors over two minutes {estimate('http_status')}, "
+        f"previous two minutes {estimate('previous_http_status')}. "
+    )
+    if not errors:
+        return summary + "No matching log samples. Check log ingestion before inferring a cause."
+    code = max(errors, key=errors.get)
+    check = {
+        "401": "Check bearer token expiry and issuer.",
+        "409": "Check reservation expiry and release events.",
+        "422": "Check the request body and idempotency key reuse.",
+        "429": "Check rate limits and outstanding checkout requests.",
+        "503": "Trace the request through inventory, Redis and database logs.",
+    }.get(code, "Inspect the correlated checkout logs.")
+    return (
+        summary
+        + f"HTTP {code} made up {errors[code]} of {sum(errors.values())} sampled errors. {check}"
+    )
+
+
 @router.post("/api/ops/ask")
 async def ask(body: Incident, authorization: str = Header("")) -> dict:
     token = os.getenv("OPS_API_KEY")
@@ -105,8 +132,7 @@ async def ask(body: Incident, authorization: str = Header("")) -> dict:
             "window_seconds": 120,
             "evidence": evidence,
             "source": "telemetry",
-            "answer": f"Sampled checkout errors by status: {errors}. "
-            "Compare HTTP estimates with the previous window before attributing a spike.",
+            "answer": telemetry_summary(evidence, errors),
         }
         key = os.getenv("LLM_API_KEY")
         if not key or (

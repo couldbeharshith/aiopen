@@ -4,6 +4,10 @@ The hiring challenge rewards zero oversell, sustained checkout throughput and a 
 
 ## New thread handoff
 
+**Dec 27 live checkpoint.** Start with [WAL bytes per order](ARCHITECTURE.md#wal-bytes-per-order). All eight trials reconciled. At 120 clients the live system confirmed 2,871/s during arrivals and 2,604/s with drain. At 144 clients WAL writes stalled and overall throughput fell to 1,778/s. Profile disk, checkpoint and Redpanda contention together. Retain synchronous durability. The warm interval alone exceeded 3,000/s on the 96k run.
+
+Preserve the reservation-time UUIDv8 cutover in Go and Python even on rollback. Deploy the header-aware relay before compact producers. Apply migration 20261226203000 for new order pages. The following isolated checkpoint is historical.
+
 **Dec 26 gateway and WAL update.** [All trials](ARCHITECTURE.md#postgresql-and-gateway-profiling). Production Caddy offers HTTP/1.1 and HTTP/3. OCI recycles 8 GB of WAL, retains open_datasync, fsync and synchronous commits. The live ALTER SYSTEM values for min_wal_size, backend_flush_after and checkpoint_flush_after mirror the deployment and should be reset before changing those settings. Production Go ingress uses INGRESS_ATTACH_TIMEOUT_MS. Keep the 96-event consumer limit. One checkpoint caused 14 ambiguous commits, so compare successful HTTP count and ledger count separately. Never infer sustained capacity from the five-second peak. The 3,000 confirmed/s goal remains open.
 
 **Dec 26 OCI checkpoint.** [Live comparison](ARCHITECTURE.md#live-settlement-comparison). HTTP probes deployed. OCI uses SETTLEMENT_CPUS=0-7 and WORKER_CPUS=6-7 with two checkout API replicas. Verify topology before migrating. The two 60k bursts on this setting settled 1,817–2,044/s including drain. Target 3,000+ unique fully confirmed orders per second with zero oversell. Report admitted, confirmed-during-load and drain-inclusive rates separately. Use the designated API and k6 VMs for comparable measurements.

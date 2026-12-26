@@ -28,6 +28,17 @@ import (
 
 var namespace = uuid.NewSHA1(uuid.NameSpaceURL, []byte("urn:blinkut:order"))
 
+// Match common.events.order_id_for. Older holds must replay their original UUIDv5.
+var orderedFrom = uuid.MustParse("01a2b400-c8c0-7000-8000-000000000000")
+
+func orderIDFor(id uuid.UUID) uuid.UUID {
+	if id.Version() != 7 || id.Variant() != uuid.RFC4122 || bytes.Compare(id[:], orderedFrom[:]) < 0 {
+		return uuid.NewSHA1(namespace, []byte(id.String()))
+	}
+	id[6] = 0x80 | (id[6] & 0x0f)
+	return id
+}
+
 type order struct {
 	ID          uuid.UUID `json:"id"`
 	Reservation uuid.UUID `json:"reservation_id"`
@@ -53,7 +64,6 @@ type verifiedBuyer struct {
 type checkout struct {
 	pending      [lanes]chan request
 	buyers       [4096]atomic.Pointer[verifiedBuyer]
-	metrics      *metrics
 	db           *pgxpool.Pool
 	bind, insert writers
 	cache        *redis.Client
@@ -69,7 +79,7 @@ type checkout struct {
 	grace, skew  time.Duration
 }
 
-func newCheckout(db *pgxpool.Pool, m *metrics) http.HandlerFunc {
+func newCheckout(db *pgxpool.Pool) http.HandlerFunc {
 	data, err := os.ReadFile("/run/secrets/service-checkout.pem")
 	if err != nil {
 		panic("missing service key")
@@ -88,7 +98,7 @@ func newCheckout(db *pgxpool.Pool, m *metrics) http.HandlerFunc {
 	}
 	opts.MaxRetries = -1
 	opts.ReadTimeout = 200 * time.Millisecond
-	c := &checkout{metrics: m, db: db, bind: newWriters(db), insert: newWriters(db), cache: redis.NewClient(opts), rate: redis.NewScript(rateLua),
+	c := &checkout{db: db, bind: newWriters(db), insert: newWriters(db), cache: redis.NewClient(opts), rate: redis.NewScript(rateLua),
 		limits: []any{seconds("RATE_LIMIT_IP_RPS"), seconds("RATE_LIMIT_IP_BURST"), seconds("RATE_LIMIT_USER_RPS"), seconds("RATE_LIMIT_USER_BURST")},
 		slots:  make(chan struct{}, seconds("MAX_IN_FLIGHT")), identity: publicKey("blinkut-identity"), private: key.(ed25519.PrivateKey),
 		grace: time.Duration(seconds("RESERVATION_GRACE_S")) * time.Second, skew: time.Duration(seconds("JWT_LEEWAY_S")) * time.Second,
@@ -101,12 +111,7 @@ func newCheckout(db *pgxpool.Pool, m *metrics) http.HandlerFunc {
 			go c.group(c.pending[i])
 		}
 	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		c.handle(w, r)
-		m.requests.Add(1)
-		m.nanos.Add(uint64(time.Since(start)))
-	}
+	return c.handle
 }
 
 func (c *checkout) caller(header string) (uuid.UUID, error) {
@@ -180,8 +185,8 @@ const createSQL = `WITH created AS (
  INSERT INTO orders(id,reservation_id,user_id,store_id,product_id,qty,amount_paise,correlation_id,deadline)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING id
 )
-INSERT INTO outbox(topic,key,event_type,payload,headers)
-SELECT 'checkout.orders.v1',$10,'order.created',$11,$12 FROM created`
+INSERT INTO outbox(topic,key,event_type,payload)
+SELECT 'checkout.orders.v1',$10,'order.created',$11 FROM created`
 
 func (c *checkout) create(ctx context.Context, o order, user uuid.UUID, d details, cid string) (bool, error) {
 	eventID, err := uuid.NewV7()
@@ -190,10 +195,9 @@ func (c *checkout) create(ctx context.Context, o order, user uuid.UUID, d detail
 	}
 	data := map[string]any{"order_id": o.ID, "reservation_id": o.Reservation, "user_id": user, "store_id": d.Store, "product_id": d.Product, "qty": d.Qty, "amount_paise": d.Amount, "status": "PENDING_PAYMENT", "reason": nil}
 	payload := map[string]any{"id": eventID, "type": "order.created", "source": "checkout", "time": time.Now().UTC(), "correlation_id": cid, "aggregate_id": o.ID, "aggregate_version": 1, "schema_version": 1, "data": data}
-	headers := map[string]string{"event_id": eventID.String(), "event_type": "order.created", "correlation_id": cid, "schema_version": "1"}
 	created := false
 	err = c.insert[o.ID[15]%lanes].submit(ctx, func(b *pgx.Batch) {
-		b.Queue(createSQL, o.ID, o.Reservation, user, d.Store, d.Product, d.Qty, d.Amount, cid, d.Expires.Add(-c.grace), o.ID.String(), payload, headers).Exec(func(tag pgconn.CommandTag) error { created = tag.RowsAffected() == 1; return nil })
+		b.Queue(createSQL, o.ID, o.Reservation, user, d.Store, d.Product, d.Qty, d.Amount, cid, d.Expires.Add(-c.grace), o.ID.String(), payload).Exec(func(tag pgconn.CommandTag) error { created = tag.RowsAffected() == 1; return nil })
 	})
 	return created, err
 }
@@ -205,12 +209,9 @@ func (c *checkout) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Correlation-ID", cid)
 	fail := func(status int, code string) {
+		slog.Warn("checkout failed", "service", "checkout", "route", "/api/checkout", "status", status, "code", code, "correlation_id", cid)
 		if status >= 429 {
 			w.Header().Set("Retry-After", "1")
-		}
-		if status >= 500 {
-			c.metrics.failures.Add(1)
-			slog.Error("checkout failed", "code", code, "correlation_id", cid)
 		}
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(status)
@@ -249,7 +250,7 @@ func (c *checkout) handle(w http.ResponseWriter, r *http.Request) {
 		fail(429, "RATE_LIMITED")
 		return
 	}
-	o := order{Reservation: *input.Reservation, ID: uuid.NewSHA1(namespace, []byte(input.Reservation.String()))}
+	o := order{Reservation: *input.Reservation, ID: orderIDFor(*input.Reservation)}
 	var bound bool
 	err = c.bind[user[15]%lanes].submit(ctx, func(b *pgx.Batch) {
 		b.Queue(bindSQL, user, key, o.Reservation, o.ID).QueryRow(func(row pgx.Row) error { return row.Scan(&bound, &o.Status, &o.Amount) })

@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"os"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -108,8 +106,6 @@ func (s *server) attachMany(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(422)
 		return
 	}
-	start := time.Now()
-	defer func() { s.metrics.requests.Add(1); s.metrics.nanos.Add(uint64(time.Since(start))) }()
 	ids, orders, users := make([]uuid.UUID, len(items)), make([]uuid.UUID, len(items)), make([]uuid.UUID, len(items))
 	for i, item := range items {
 		ids[i], orders[i], users[i] = item.Reservation, item.Order, item.User
@@ -143,8 +139,6 @@ func (s *server) attachMany(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		s.metrics.failures.Add(1)
-		slog.Error("attachment batch failed", "correlation_id", items[0].Correlation)
 		w.WriteHeader(503)
 		return
 	}

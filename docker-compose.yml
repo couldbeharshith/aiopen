@@ -33,7 +33,7 @@ x-db-passwords: &db-passwords
 
 x-python-service: &python-service
   <<: *defaults
-  logging:
+  logging: &fluent
     driver: fluentd
     options:
       fluentd-address: "127.0.0.1:24224"
@@ -237,6 +237,7 @@ services:
   checkout-ingress:
     cpu_shares: 8192
     <<: *defaults
+    logging: *fluent
     image: blinkut/attach:local
     environment:
       <<: *limits
@@ -256,6 +257,7 @@ services:
 
   inventory-attach:
     cpu_shares: 8192
+    logging: *fluent
     image: blinkut/attach:local
     build: ./services/attach
     restart: unless-stopped

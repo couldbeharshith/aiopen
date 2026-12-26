@@ -4,6 +4,7 @@ import time
 from collections.abc import Sequence
 
 import asyncpg
+import orjson
 import xxhash
 from prometheus_client import Gauge, Histogram
 
@@ -43,6 +44,20 @@ type Row = asyncpg.Record
 def advisory_lock_key(service: str) -> int:
     """Stable signed 64-bit advisory lock key for one service's relay."""
     return xxhash.xxh64_intdigest(f"outbox-relay:{service}".encode()) - (1 << 63)
+
+
+def delivery_headers(headers: dict[str, str], payload: bytes) -> dict[str, str]:
+    """Checkout batches persist only headers that cannot be derived from the envelope."""
+    if "event_id" in headers:
+        return headers
+    event = orjson.loads(payload)
+    return {
+        "event_id": event["id"],
+        "event_type": event["type"],
+        "schema_version": str(event["schema_version"]),
+        "correlation_id": event["correlation_id"],
+        **headers,
+    }
 
 
 class OutboxRelay:
@@ -159,7 +174,7 @@ class OutboxRelay:
                     row["topic"],
                     row["payload"],
                     key=row["key"],
-                    headers=row["headers"],
+                    headers=delivery_headers(row["headers"], row["payload"]),
                 )
             except Exception as exc:
                 enqueue_error = exc
