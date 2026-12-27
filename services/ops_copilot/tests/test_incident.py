@@ -3,8 +3,6 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import httpx
-import pytest
-from fastapi import HTTPException
 
 from ops_copilot.api import main
 
@@ -17,18 +15,14 @@ def test_incident_time():
 
 
 async def test_incident_access_and_fallback(monkeypatch):
-    monkeypatch.setenv("OPS_API_KEY", "operator")
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     question = main.Incident(question="Why did checkout spike?")
-    with pytest.raises(HTTPException) as denial:
-        await main.ask(question, "Bearer bad")
-    assert denial.value.status_code == 401
 
     async def evidence(end):
         return {"logs": {"sampled_errors": {"401": 12}}}
 
     monkeypatch.setattr(main, "investigate", evidence)
-    result = await main.ask(question, "Bearer operator")
+    result = await main.analyze(question)
     assert result["source"] == "telemetry"
     assert "401" in result["answer"]
     assert "unknown" in result["answer"]
@@ -63,7 +57,6 @@ async def test_checkout_log_codes_and_model_privacy(monkeypatch):
         return {"logs": sample}
 
     monkeypatch.setattr(main, "investigate", evidence)
-    monkeypatch.setenv("OPS_API_KEY", "operator")
     monkeypatch.setenv("LLM_API_KEY", "mock")
     monkeypatch.setenv("LLM_BASE_URL", "https://mock.invalid")
     monkeypatch.setenv("LLM_MODEL", "mock")
@@ -71,7 +64,7 @@ async def test_checkout_log_codes_and_model_privacy(monkeypatch):
     complete = client.__aenter__.return_value.chat.completions.create
     complete.return_value.choices = []
     monkeypatch.setattr(main, "AsyncOpenAI", lambda **kw: client)
-    result = await main.ask(main.Incident(question="Why 429?"), "Bearer operator")
+    result = await main.analyze(main.Incident(question="Why 429?"))
     complete.assert_awaited_once()
     prompt = complete.await_args.kwargs["messages"][-1]["content"]
     assert "private-" not in prompt
@@ -79,6 +72,7 @@ async def test_checkout_log_codes_and_model_privacy(monkeypatch):
     assert "2 sampled errors reported OVERLOADED" in result["answer"]
 
     complete.side_effect = TimeoutError()
-    fallback = await main.ask(main.Incident(question="Why 429?"), "Bearer operator")
+    fallback = await main.analyze(main.Incident(question="Why 429?"))
     assert fallback["source"] == "telemetry"
-    assert fallback["evidence"]["logs"] == sample
+    assert "private-id" not in json.dumps(fallback)
+    assert "correlation_ids" not in result["evidence"]["logs"]

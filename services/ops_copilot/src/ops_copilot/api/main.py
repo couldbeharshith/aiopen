@@ -5,21 +5,23 @@ import json
 import math
 import os
 import re
-import secrets
 from collections import Counter
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import httpx
-from fastapi import Header, HTTPException
+from fastapi import FastAPI, HTTPException
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, Field
 
 from common.app import create_app, create_router
+from common.auth import AuthSettings, CurrentUser, install_auth, load_access_token_verifier
 from common.server import serve
 
 IST = timezone(timedelta(hours=5, minutes=30))
 router = create_router()
 busy = asyncio.Lock()
+next_analysis = 0.0
 CHECKOUT = 'http_requests_total{route="/api/checkout"}'
 ROUTES = 'route=~"/api/cart/reserve|/api/checkout|/api/payments/webhook"'
 ERROR_CODES = frozenset(
@@ -155,10 +157,16 @@ def telemetry_summary(evidence: dict, errors: dict[str, int], codes: dict[str, i
 
 
 @router.post("/api/ops/ask")
-async def ask(body: Incident, authorization: str = Header("")) -> dict:
-    token = os.getenv("OPS_API_KEY")
-    if not token or not secrets.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
-        raise HTTPException(401, "Operator token required")
+async def ask(body: Incident, _user: CurrentUser) -> dict:
+    global next_analysis
+    now = asyncio.get_running_loop().time()
+    if now < next_analysis:
+        raise HTTPException(429, "Retry shortly", headers={"Retry-After": "5"})
+    next_analysis = now + 5
+    return await analyze(body)
+
+
+async def analyze(body: Incident) -> dict:
     if busy.locked():
         raise HTTPException(429, "Analysis in progress", headers={"Retry-After": "5"})
     async with busy:
@@ -167,6 +175,8 @@ async def ask(body: Incident, authorization: str = Header("")) -> dict:
         sample = evidence.get("logs")
         errors = sample.get("sampled_errors", {}) if isinstance(sample, dict) else {}
         codes = sample.get("sampled_codes", {}) if isinstance(sample, dict) else {}
+        if isinstance(sample, dict):
+            evidence = {**evidence, "logs": {"sampled_errors": errors, "sampled_codes": codes}}
         report = {
             "end_ist": end.isoformat(),
             "window_seconds": 120,
@@ -183,7 +193,6 @@ async def ask(body: Incident, authorization: str = Header("")) -> dict:
             )
         ):
             return report
-        safe = {**evidence, "logs": {"sampled_errors": errors, "sampled_codes": codes}}
         timeout = float(os.getenv("LLM_TIMEOUT_S", "20"))
         try:
             async with (
@@ -210,7 +219,7 @@ async def ask(body: Incident, authorization: str = Header("")) -> dict:
                         },
                         {
                             "role": "user",
-                            "content": json.dumps({"question": body.question, "data": safe}),
+                            "content": json.dumps({"question": body.question, "data": evidence}),
                         },
                     ],
                 )
@@ -221,7 +230,13 @@ async def ask(body: Incident, authorization: str = Header("")) -> dict:
         return report
 
 
-app = create_app("ops-copilot", [router], title="Incident copilot")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    install_auth(app, access_verifier=load_access_token_verifier(AuthSettings()))
+    yield
+
+
+app = create_app("ops-copilot", [router], lifespan, title="Incident copilot")
 
 
 def run() -> None:

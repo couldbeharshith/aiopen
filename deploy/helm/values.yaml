@@ -12,4 +12,4 @@ services:
   catalog-projector: {image: catalog, worker: true}
   payment-mock: {image: payment-mock, keys: [jwks.json]}
   notifier: {image: notifier, keys: [jwks.json]}
-  ops-copilot: {image: ops-copilot}
+  ops-copilot: {image: ops-copilot, keys: [jwks.json]}

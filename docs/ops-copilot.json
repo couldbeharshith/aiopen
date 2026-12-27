@@ -120,18 +120,6 @@
     "/api/ops/ask": {
       "post": {
         "operationId": "ask_api_ops_ask_post",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "authorization",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Authorization",
-              "type": "string"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {

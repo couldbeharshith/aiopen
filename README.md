@@ -17,7 +17,7 @@ The separate [500-store flash test](ARCHITECTURE.md#500-store-festival) exercise
 
 ## Run locally
 
-Use Docker with Compose v2. Copy [.env.example](.env.example) to `.env` on a fresh checkout. Replace every change-me value and set OPS_API_KEY with independent URL-safe random strings. Keep EVAL_ENABLED=true for the test suite. The webhook value is the competition's public mock fixture. For model summaries, supply LLM_API_KEY and set LLM_BASE_URL and LLM_MODEL to the provider's OpenAI-compatible endpoint and model. Without a provider the incident endpoint returns telemetry.
+Use Docker with Compose v2. Copy [.env.example](.env.example) to `.env` on a fresh checkout. Replace every change-me value with an independent URL-safe random string. Keep EVAL_ENABLED=true for the test suite. The webhook value is the competition's public mock fixture. For model summaries, supply LLM_API_KEY and set LLM_BASE_URL and LLM_MODEL to the provider's OpenAI-compatible endpoint and model. Without a provider the incident endpoint returns telemetry.
 
 From the repository root in a POSIX shell, run
 
@@ -40,7 +40,7 @@ Open [the store](http://localhost:3000). Allow time for the initial projection. 
 
 1. No shopper password is needed. Buy creates a guest with POST /api/auth/demo-login. For API testing send `{"name":"Reviewer"}` and use the returned token as a bearer token. [OpenAPI](docs/inventory.json) and [event schemas](docs/events.json) are committed.
 2. At BLR-001 search for Soan Papdi. Choose Nearby, find the closest branch and confirm the purchase. The selected store still has to grant the reservation. Payment is simulated.
-3. Open Operations for restock suggestions. An operator can enter the local OPS_API_KEY to ask why checkout errors spiked at a given HH:MM in IST. [Live Grafana charts](https://harshith-aiopen.duckdns.org/grafana/) open without login. The private dashboard with logs requires admin credentials. Local Grafana uses the configured GRAFANA_ADMIN_PASSWORD.
+3. Open Operations for restock suggestions. Click Investigate to ask about checkout errors at a given HH:MM in IST. The storefront starts a guest session automatically. No operator password is required. [Live Grafana charts](https://harshith-aiopen.duckdns.org/grafana/) open without login. The private dashboard with logs requires admin credentials. Local Grafana uses the configured GRAFANA_ADMIN_PASSWORD.
 4. Run `docker compose run --rm --no-deps checks pytest scripts/test_flow.py` for the contention, TTL and checkout checks. See [the runbook](todo.md#runbook-for-the-next-thread) for k6 and [recovery](ARCHITECTURE.md#incident-analysis-and-recovery) for the consumer kill and dead-letter drill.
 
 ## Reproduce the load test

@@ -116,6 +116,8 @@ async function api(path: string, body?: object, token?: string, key?: string) {
   if (!response.ok) {
     if (data?.type === "urn:blinkut:problem:sold-out")
       throw new SoldOut("That pack just sold out. Try another store.");
+    if (response.status === 429 && path === "ops/ask")
+      throw new Error("Another analysis is running. Try again in a few seconds.");
     if (response.status === 429)
       throw new Error(
         "Waiting room · retry in " +
@@ -128,7 +130,7 @@ async function api(path: string, body?: object, token?: string, key?: string) {
   return data;
 }
 
-function Operations({ store }: { store: string }) {
+function Operations({ store, guest }: { store: string; guest: () => Promise<string> }) {
   const [rows, setRows] = useState<Suggestion[]>();
   const [answer, setAnswer] = useState("");
   const [busy, setBusy] = useState(false);
@@ -196,7 +198,7 @@ function Operations({ store }: { store: string }) {
               const report = await api(
                 "ops/ask",
                 { question: fields.get("question") },
-                String(fields.get("token")),
+                await guest(),
               );
               setAnswer(
                 report.source +
@@ -214,13 +216,6 @@ function Operations({ store }: { store: string }) {
             }
           }}
         >
-          <input
-            name="token"
-            type="password"
-            required
-            aria-label="Operator token"
-            placeholder="Operator token"
-          />
           <input
             name="question"
             aria-label="Question"
@@ -250,6 +245,13 @@ export default function Home() {
   const [notice, setNotice] = useState("");
   const [target, setTarget] = useState("");
   const token = useRef("");
+  async function guest() {
+    if (!token.current) {
+      const session = await api("auth/demo-login", { name: "Guest " + crypto.randomUUID() });
+      token.current = session.token;
+    }
+    return token.current;
+  }
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     let active = true,
@@ -282,10 +284,7 @@ export default function Home() {
     setBusy(true);
     setNotice("");
     try {
-      if (!token.current)
-        token.current = (
-          await api("auth/demo-login", { name: "Guest " + crypto.randomUUID() })
-        ).token;
+      await guest();
       if (!p.reservation) {
         const result = await api(
           "cart/reserve",
@@ -384,7 +383,7 @@ export default function Home() {
       <BackendInfo />
       <main>
         {ops ? (
-          <Operations key={store} store={store} />
+          <Operations key={store} store={store} guest={guest} />
         ) : (
           <>
             <section className="banner">

@@ -434,11 +434,12 @@ services:
       args: {SERVICE: ops-copilot}
     environment:
       <<: *python-env
-      OPS_API_KEY: ${OPS_API_KEY:-}
+      SECRETS_DIR: /run/secrets
       LLM_BASE_URL: ${LLM_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai/}
       LLM_MODEL: ${LLM_MODEL:-gemini-3.6-flash}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-85}
+    secrets: [jwks.json]
     healthcheck: *api-health
   gateway:
     cpu_shares: 8192
