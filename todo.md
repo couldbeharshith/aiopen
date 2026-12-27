@@ -4,6 +4,8 @@ Check off verified work as it lands. Keep production evidence separate from loca
 
 ## Dec 27 · Submission check against the screenshots
 
+- [PostgreSQL write-pressure audit](ARCHITECTURE.md#postgresql-write-pressure) reconciled nine runs. All three longer runs matched catalog stock, sales and recipients. Report 2,008 paid/s including drain on the scheduled run. Keep 3,000/s open.
+
 - [Full-flow verification](ARCHITECTURE.md#http-throughput-and-confirmed-orders) completed on OCI. Keep the failed paced run in the report. The six-second reservation call deadline reduced exposure to short stalls. Investigate checkpoint latency before raising concurrency.
 
 - Latest live inventory run. [Reservation results](ARCHITECTURE.md#inventory-reservation-contention) cover the full hot-SKU reserve and checkout path. All 30,000 paid in the 500/s paced trial, with zero drops or shedding. Higher paced runs failed strict thresholds.

@@ -357,15 +357,16 @@ async def test_gateway(client):
 
 @local_only
 async def test_monitoring(client):
+    gateway = os.getenv("TEST_MONITOR_GATEWAY", "http://gateway").rstrip("/")
     correlation = uuid4().hex
     response = await client.post(
-        "http://gateway/api/checkout",
+        f"{gateway}/api/checkout",
         json={"reservation_id": str(uuid4())},
         headers={"X-Correlation-ID": correlation},
     )
     assert response.status_code == 401
     assert response.headers["X-Correlation-ID"] == correlation
-    assert (await client.get("http://gateway/grafana/api/health")).status_code == 200
+    assert (await client.get(f"{gateway}/grafana/api/health")).status_code == 200
     query = 'sum(http_requests_total{service="checkout",status="401"})'
     for _ in range(30):
         samples = (

@@ -175,6 +175,7 @@ async def deliver_due(client, settings, rows):
 
 
 async def dispatch(db, settings):
+    completed = []
     async with aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=settings.webhook_delivery_timeout_s)
     ) as client:
@@ -182,22 +183,24 @@ async def dispatch(db, settings):
             try:
                 async with db.acquire() as conn:
                     rows = await conn.fetch(
-                        """UPDATE intents SET attempts=attempts+1,
+                        """WITH acknowledged AS (
+                             UPDATE intents SET deliver_at=NULL
+                             WHERE order_id=ANY($2::uuid[]) AND deliver_at IS NOT NULL
+                           )
+                           UPDATE intents SET attempts=attempts+1,
                            deliver_at=now()+greatest($1::float8,least(60,2^attempts))
                              *interval '1 second'
                            WHERE order_id IN (SELECT order_id FROM intents WHERE deliver_at<=now()
+                             AND NOT (order_id=ANY($2::uuid[]))
                              ORDER BY deliver_at LIMIT 64 FOR UPDATE SKIP LOCKED)
                            RETURNING *""",
                         settings.webhook_delivery_timeout_s + 1,
+                        completed,
                     )
+                # A crash before the next lease replays the same signed event after expiry.
+                completed = []
                 if rows:
                     completed = await deliver_due(client, settings, rows)
-                    if completed:
-                        async with db.acquire() as conn:
-                            await conn.execute(
-                                "UPDATE intents SET deliver_at=NULL WHERE order_id=ANY($1::uuid[])",
-                                completed,
-                            )
                 else:
                     await asyncio.sleep(0.05)
             except Exception:

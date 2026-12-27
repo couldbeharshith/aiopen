@@ -903,3 +903,29 @@ The first 160-client run completed 288,000 HTTP calls in 60.514 s. All 144,000 o
 The repeat shed 153 requests and 81 attempts returned errors. The 81 remaining holds expired, leaving 234 units available. A 2.4 s row lock on a synthetic SKU reproduced a 503. The production override now allows six seconds for a dispatched reservation batch while retaining the 500 ms queue budget. Retry ambiguous responses with the same idempotency key. The last test had zero unexpected errors but missed strict thresholds with 19 rejections. Its 64.971 s arrival window was followed by 5.05 s of drain. Storage stalls and varying load make the timeout's independent throughput effect uncertain.
 
 All seven runs matched confirmed reservations, orders and captures with zero oversell. The four larger runs also matched projected quantities, sales and notification recipients. In the final catalog measurement, 524 of 288,225 events took over two seconds, all within five seconds. A separate 64-client race (bench-1798365147378) granted exactly 500 of 5,000 requests against 500 units. The other 4,500 returned sold out.
+
+## PostgreSQL write pressure
+
+[Public OCI results with commit counts, WAL and lock samples](loadtest/results/oci-write-pressure.json). Same two machines and HTTPS path as the previous table. Docker k6 runs MODE=smoke STRICT=1 on one SKU. The first six trials use N=60000 VUS=160 RATE=0. The next two use N=144000 RATE=0. The last schedules N=180000 VUS=256 RATE=3000. Paid counts reconciled captures. Active/s measures confirmation commits during arrivals and overall/s includes drain. p95 is the client reserve plus checkout time in ms. WAL is cluster-wide bytes per paid order, including other activity during setup and reconciliation.
+
+| Change | Clients | Paid | Shed | p95 | Accepted/s | Active/s | Overall/s | WAL/order |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 160 | 60000 | 0 | 96 | 2473 | 2166 | 2047 | — |
+| Control repeat | 160 | 60000 | 0 | 97 | 2450 | 2149 | 2029 | 11572 |
+| Bulk SQL | 160 | 59768 | 232 | 302 | 1614 | 1433 | 1421 | 11612 |
+| Bulk repeat | 160 | 60000 | 0 | 104 | 2320 | 2041 | 1942 | 11384 |
+| JSON + workers | 160 | 60000 | 0 | 102 | 2380 | 2093 | 1979 | — |
+| 400 µs delay | 160 | 60000 | 0 | 116 | 2137 | 1885 | 1811 | 11917 |
+| High concurrency | 192 | 143355 | 645 | 417 | 1343 | 1315 | 1281 | 14240 |
+| Lower concurrency | 144 | 143976 | 24 | 112 | 1986 | 1915 | 1855 | 15226 |
+| Paced 3,000/s | 256 | 143628 | 96 | 148 | 2388 | 1926 | 2008 | 11478 |
+
+**Findings.** All 790,727 paid orders matched their captures and reservations, with zero oversell. At 3,000/s the generator issued 143,724 attempts against 180,000 planned. k6 counted 36,277 dropped iterations, one more than the difference at the scenario boundary. Of the 143,628 admissions, 115,830 committed during arrivals. The remaining 27,798 took another 11.4 s. The first timestamp check ran before settlement finished. The retry verified all 143,628 commit times. The best sliding 60-second window in that run was 2,043/s, even with a one-second peak of 4,000. Strict thresholds failed on every run with shedding.
+
+**Pressure.** The control repeat saw WAL waits in 60 of 61 active samples and inventory locks in 17. The 192-client test reached 34 WAL waiters. The 144-client test crossed a WAL-triggered checkpoint and generated 150,243 full-page images. A checkpoint completed during that test with a 2.56 s sync phase. Contention also happened outside checkpoint boundaries. In the control repeat, pg_waldump attributed 151.9 MB to checkout outbox records and 146.3 MB to inventory outbox records out of 694.3 MB of WAL. Attribution uses each record's first block. The first trial's counter query failed and the JSON trial's audit overlapped the next setup, so their WAL deltas are omitted.
+
+**Changes.** Deploy the relay that reconstructs headers before inventory migrations 20261227153500 and 20261227154000. Drain the outbox before changing its payload type. The reserve function uses a conditional update for unkeyed, unlimited batches that fit. Otherwise it delegates to the existing ordered allocator for partial allocation, limits and replays. The new path uses one stock snapshot for the batch, as before. JSON payloads avoid binary conversion on confirmation and relay. Payment dispatch combines successful callback acknowledgements with the next lease in a single transaction. Those IDs are excluded from the new lease. Failed deliveries retain their retry deadline. Batch consumers validate JSON directly against the registered model and retain single-event fallback.
+
+The clean bulk run used 1.6% fewer WAL bytes per order than the control repeat. This is a small difference relative to checkpoint variance. The combined changes did not establish a throughput improvement at equal concurrency. Adding a 400 µs commit delay cut WAL writes to 15,500 but lowered settlement. We restored zero delay and kept fsync and synchronous commit enabled. The full-flow 3,000/s goal remains open.
+
+To reproduce the counters in PostgreSQL 18, run `docker compose exec -T postgres sh -s -- snapshot < loadtest/wal.sh` before k6 and after reconciliation. Subtract the counters. Run `docker compose exec -T postgres sh -s -- pressure 165 < loadtest/wal.sh` concurrently for 400 ms samples of WAL waiters, inventory lock waiters, active sessions without a wait event and cumulative WAL write time. The original sampler omitted empty samples. Use `relations` with the two snapshot LSNs before WAL is recycled.

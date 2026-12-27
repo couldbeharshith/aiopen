@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import asyncpg
 
-from common.events import ReservationConfirmed, decode_envelope
+from common.events import ReservationConfirmed, ReservationCreated, decode_envelope
 from common.relay import delivery_headers
 from inventory.worker.commands import _CONFIRM_GROUP, CONSUMER_GROUP
 
@@ -20,12 +20,26 @@ async def check(conn: asyncpg.Connection) -> None:
     args = holds, orders, [str(u) for u in users], events, traces, CONSUMER_GROUP
     await conn.execute("SELECT inventory.seed_sku($1,'sku',$2)", store, sum(qtys))
     await conn.execute(
-        "SELECT * FROM inventory.reserve_batch($1,'sku','120s',$2,$3,$4)",
+        "SELECT * FROM inventory.reserve_batch($1,'sku','120s',$2,$3,$4,NULL,NULL,$5)",
         store,
         users,
         qtys,
         holds,
+        [trace or None for trace in traces],
     )
+    created = await conn.fetch(
+        """SELECT payload::text AS body, headers::text AS headers FROM outbox
+           WHERE key=$1 AND event_type='reservation.created' ORDER BY id""",
+        store + ":sku",
+    )
+    for index, (row, hold) in enumerate(zip(created, holds, strict=True)):
+        event = decode_envelope(row["body"])
+        assert isinstance(event.data, ReservationCreated)
+        assert event.data.reservation_id == hold
+        assert event.data.qty == qtys[index]
+        assert event.data.stock.available == 0
+        headers = json.loads(row["headers"])
+        assert delivery_headers(headers, row["body"].encode()) == event.kafka_headers(traces[index])
     await conn.execute(
         """UPDATE reservations r SET order_id=i.oid,status='PENDING_PAYMENT'
            FROM unnest($1::uuid[], $2::uuid[]) i(id,oid) WHERE r.id=i.id""",

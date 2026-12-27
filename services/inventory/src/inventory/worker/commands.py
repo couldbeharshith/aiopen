@@ -57,14 +57,14 @@ WITH incoming AS (
 )
 INSERT INTO outbox(topic,key,event_type,payload,headers)
 SELECT 'inventory.events.v1', s.store_id||':'||s.product_id, 'reservation.confirmed',
-    jsonb_build_object(
+    json_build_object(
         'id',r.event_id, 'type','reservation.confirmed', 'source','inventory', 'time',now(),
         'correlation_id',r.cid, 'causation_id',r.eid, 'schema_version',1,
         'aggregate_id',s.store_id||':'||s.product_id, 'aggregate_version',s.version-r.later,
-        'data',jsonb_build_object(
+        'data',json_build_object(
             'reservation_id',r.id, 'order_id',r.order_id, 'user_id',r.user_id,
             'qty',r.qty, 'rereserved',false, 'store_id',s.store_id, 'product_id',s.product_id,
-            'stock',jsonb_build_object(
+            'stock',json_build_object(
                 'total',s.total, 'available',s.available, 'held',s.held+r.remaining,
                 'confirmed',s.confirmed-r.remaining,
                 'version',s.version-r.later, 'epoch',s.epoch))),

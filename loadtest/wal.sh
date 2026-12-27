@@ -3,6 +3,28 @@
 set -eu
 export LC_ALL=C
 case "${1:-}" in
+  pressure)
+    samples=${2:-165}
+    case "$samples" in *[!0-9]*|0*) exit 2 ;; esac
+    exec psql -v samples="$samples" -XqAt -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'
+SELECT now(),
+       count(*) FILTER (WHERE wait_event IN ('WALWrite','WalWrite','WALSync')),
+       count(*) FILTER (WHERE wait_event_type='Lock' AND datname='inventory'),
+       count(*) FILTER (WHERE wait_event IS NULL),
+       (SELECT sum(write_time) FROM pg_stat_io WHERE object='wal')
+FROM pg_stat_activity WHERE state='active' AND pid<>pg_backend_pid();
+\watch i=0.4 c=:samples
+SQL
+    ;;
+  snapshot)
+    exec psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'
+SELECT wal_bytes, wal_fpi, wal_buffers_full,
+       (SELECT sum(writes) FROM pg_stat_io WHERE object='wal'),
+       (SELECT sum(write_time) FROM pg_stat_io WHERE object='wal'),
+       num_timed, num_requested, buffers_written, pg_current_wal_insert_lsn()
+FROM pg_stat_wal CROSS JOIN pg_stat_checkpointer;
+SQL
+    ;;
   sample)
     samples=${2:-500}
     case "$samples" in *[!0-9]*|0*) exit 2 ;; esac
@@ -50,5 +72,5 @@ SQL
         for (name in records) print name, records[name], size[name], images[name]
       }'
     ;;
-  *) echo 'Usage: wal.sh sample [COUNT] | commits|relations START_LSN END_LSN' >&2; exit 2 ;;
+  *) echo 'Usage: wal.sh snapshot | sample|pressure [COUNT] | commits|relations START_LSN END_LSN' >&2; exit 2 ;;
 esac

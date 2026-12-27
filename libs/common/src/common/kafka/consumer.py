@@ -553,6 +553,7 @@ class ConsumerRunner:
         skipped = 0
         started = time.perf_counter()
         try:
+            model = spec_for_type(kind).envelope_model
             for item in islice(worker.queue, 96):
                 headers = message_headers(item)
                 # Unsubscribed records need no side effect. Count them only after commit.
@@ -562,7 +563,7 @@ class ConsumerRunner:
                     continue
                 if item_kind != kind or not route.matches(headers):
                     break
-                body = decode_envelope(item.value() or b"")
+                body = model.model_validate_json(item.value() or b"")
                 if body.type != kind:
                     break
                 group.append(
