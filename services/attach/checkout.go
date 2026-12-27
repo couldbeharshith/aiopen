@@ -62,7 +62,7 @@ type verifiedBuyer struct {
 	expires time.Time
 }
 type admission struct {
-	buyers   [4096]atomic.Pointer[verifiedBuyer]
+	buyers   [1 << 16]atomic.Pointer[verifiedBuyer]
 	cache    *redis.Client
 	rate     *redis.Script
 	limits   []any
@@ -129,7 +129,7 @@ func (c *admission) caller(header string) (uuid.UUID, error) {
 		return uuid.Nil, errors.New("missing token")
 	}
 	digest := sha256.Sum256([]byte(raw))
-	slot := &c.buyers[(uint16(digest[0])<<8|uint16(digest[1]))%4096]
+	slot := &c.buyers[uint16(digest[0])<<8|uint16(digest[1])]
 	if hit := slot.Load(); hit != nil && hit.digest == digest && time.Now().Before(hit.expires) {
 		return hit.id, nil
 	}

@@ -2,6 +2,8 @@
 
 A festival drop of 50,000 units across 500 Bengaluru stores. Shoppers can browse 20 products, reserve one, pay through a mock provider and watch the order settle.
 
+**Best full-flow run on one 4-OCPU VM** · 144,000 orders paid with zero oversell. At 160 clients the API served 4,759 HTTP requests/s for 60.5 seconds across reserve and checkout. PostgreSQL confirmed 2,271 orders/s during arrivals and 2,178/s including payment drain. Repeats settled 1,491–2,056/s with some shedding. [Seven public trials and limitations](ARCHITECTURE.md#http-throughput-and-confirmed-orders).
+
 **Reserve plus checkout on one SKU.** At 500 scheduled orders/s for a minute all 30,000 paid, with 18 ms p95 for both calls together. With 128 concurrent clients, 60,000 paid in 35.18 seconds including drain. Both passed without shedding or oversell. At 3,000 scheduled/s the load generator dropped iterations and the API shed 130 requests. [Reservation benchmarks](ARCHITECTURE.md#inventory-reservation-contention).
 
 **Live payment settlement.** With 96,000 pre-reserved orders and 120 clients, public HTTPS checkout accepted 3,176/s, confirmed 2,871/s during arrivals and settled 2,604/s including drain. At 144 clients overall throughput fell to 1,778/s. All eight trials reconciled with zero oversell. Sustained 3,000 confirmations/s remains open. [Measurements and trade-offs](ARCHITECTURE.md#wal-bytes-per-order).
@@ -64,6 +66,7 @@ Python services, PostgreSQL outboxes, Redpanda consumers, Redis admission, the N
 | Foundation and checkout | Coding agents helped scaffold services, implement SQL transitions and the payment saga. | Docker races, duplicate requests, decline and refund tests |
 | Load and recovery | Codex helped optimize batching, build k6 scenarios and test failure recovery. | Stock reconciliation, cache checks and consumer restart |
 | Festival demo | Codex helped build the UI, projections, Helm and incident tools. Gemini summarizes aggregate telemetry on demand. | Browser checkout and injected authentication errors |
+| Hot SKU | Codex optimized confirmation headers and gateway routing and separated HTTP and order counts. | [k6, ledger and projection checks](loadtest/results/oci-http.json) |
 | WAL and commit profiling | Codex tested checkout queues and fixed a race in settlement measurement. | [11 OCI runs](ARCHITECTURE.md#queue-experiments), recovery checks and extended reconciliation. |
 | Inventory and WAL profiling | Codex evaluated an external optimization guide, revised confirmation SQL and added stricter audits. | Rollback probes, Docker regressions and [public k6 runs](loadtest/results/oci-inventory-confirmation.json). |
 | OCI throughput round 2 | An AI engineering swarm proposed and implemented isolated candidates, prepared k6 tooling, and analyzed PostgreSQL and Go paths. | Separate OCI API/generator runs, ledger checks, rejected experiments and limitations in [the round-2 report](ARCHITECTURE.md#round-2-isolated-oci-checkout-throughput). |

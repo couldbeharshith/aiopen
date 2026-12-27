@@ -68,9 +68,7 @@ SELECT 'inventory.events.v1', s.store_id||':'||s.product_id, 'reservation.confir
                 'total',s.total, 'available',s.available, 'held',s.held+r.remaining,
                 'confirmed',s.confirmed-r.remaining,
                 'version',s.version-r.later, 'epoch',s.epoch))),
-    jsonb_strip_nulls(jsonb_build_object(
-        'event_type','reservation.confirmed', 'event_id',r.event_id, 'correlation_id',r.cid,
-        'schema_version','1', 'has_order','1', 'traceparent',nullif(r.trace,'')))
+    jsonb_strip_nulls(jsonb_build_object('has_order','1', 'traceparent',nullif(r.trace,'')))
 FROM snapshots r CROSS JOIN stock s ORDER BY r.pos
 """
 

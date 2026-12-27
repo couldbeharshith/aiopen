@@ -28,15 +28,6 @@
 		request_header X-Real-IP {remote_host}
 		respond @disabled 404
 		respond @options 204
-		reverse_proxy /api/stores/* {
-			dynamic a catalog-api 8000 {
-				refresh 2s
-				versions ipv4
-			}
-			lb_policy round_robin
-		}
-		reverse_proxy /api/ops/ask ops-copilot:8000
-		reverse_proxy /api/notifications notifier:8000
 		@reserve {
 			method POST
 			path /api/cart/reserve
@@ -47,14 +38,6 @@
 				keepalive_idle_conns_per_host 512
 			}
 		}
-		@inventory path /api/cart/reserve /api/eval/* /api/auth/demo-login
-		reverse_proxy @inventory {
-			dynamic a inventory-api 8000 {
-				refresh 2s
-				versions ipv4
-			}
-			lb_policy round_robin
-		}
 		@authenticatedCheckout {
 			method POST
 			path /api/checkout
@@ -64,6 +47,23 @@
 			transport http {
 				keepalive_idle_conns_per_host 512
 			}
+		}
+		reverse_proxy /api/stores/* {
+			dynamic a catalog-api 8000 {
+				refresh 2s
+				versions ipv4
+			}
+			lb_policy round_robin
+		}
+		reverse_proxy /api/ops/ask ops-copilot:8000
+		reverse_proxy /api/notifications notifier:8000
+		@inventory path /api/cart/reserve /api/eval/* /api/auth/demo-login
+		reverse_proxy @inventory {
+			dynamic a inventory-api 8000 {
+				refresh 2s
+				versions ipv4
+			}
+			lb_policy round_robin
 		}
 		@checkout path /api/checkout /api/orders/* /api/payments/webhook
 		reverse_proxy @checkout {

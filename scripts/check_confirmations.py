@@ -1,12 +1,14 @@
 """docker compose exec -T inventory-worker python - < scripts/check_confirmations.py"""
 
 import asyncio
+import json
 import os
 from uuid import uuid4
 
 import asyncpg
 
 from common.events import ReservationConfirmed, decode_envelope
+from common.relay import delivery_headers
 from inventory.worker.commands import _CONFIRM_GROUP, CONSUMER_GROUP
 
 
@@ -14,7 +16,8 @@ async def check(conn: asyncpg.Connection) -> None:
     store = f"check-{uuid4()}"
     qtys = [1, 3, 2, 4] * 24
     users, holds, orders, events = [[uuid4() for _ in qtys] for _ in range(4)]
-    args = holds, orders, [str(u) for u in users], events, ["trace"] * len(qtys), CONSUMER_GROUP
+    traces = ["trace", ""] * (len(qtys) // 2)
+    args = holds, orders, [str(u) for u in users], events, traces, CONSUMER_GROUP
     await conn.execute("SELECT inventory.seed_sku($1,'sku',$2)", store, sum(qtys))
     await conn.execute(
         "SELECT * FROM inventory.reserve_batch($1,'sku','120s',$2,$3,$4)",
@@ -34,8 +37,7 @@ async def check(conn: asyncpg.Connection) -> None:
     assert await conn.execute(_CONFIRM_GROUP, *args) == f"INSERT 0 {len(qtys)}"
     assert await conn.execute(_CONFIRM_GROUP, *args) == "INSERT 0 0"
     rows = await conn.fetch(
-        """SELECT payload::text AS body, headers->>'event_id' AS eid,
-                  headers->>'traceparent' AS trace FROM outbox
+        """SELECT payload::text AS body, headers::text AS headers FROM outbox
            WHERE key=$1 AND event_type='reservation.confirmed' ORDER BY id""",
         key,
     )
@@ -56,8 +58,8 @@ async def check(conn: asyncpg.Connection) -> None:
         assert item.stock.version == event.aggregate_version == version + index + 1
         assert event.causation_id == str(events[index])
         assert event.correlation_id == str(users[index])
-        assert row["eid"] == str(event.id)
-        assert row["trace"] == "trace"
+        headers = json.loads(row["headers"])
+        assert delivery_headers(headers, row["body"].encode()) == event.kafka_headers(traces[index])
 
 
 async def main() -> None:

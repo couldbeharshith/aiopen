@@ -4,6 +4,8 @@ Check off verified work as it lands. Keep production evidence separate from loca
 
 ## Dec 27 · Submission check against the screenshots
 
+- [Full-flow verification](ARCHITECTURE.md#http-throughput-and-confirmed-orders) completed on OCI. Keep the failed paced run in the report. The six-second reservation call deadline reduced exposure to short stalls. Investigate checkpoint latency before raising concurrency.
+
 - Latest live inventory run. [Reservation results](ARCHITECTURE.md#inventory-reservation-contention) cover the full hot-SKU reserve and checkout path. All 30,000 paid in the 500/s paced trial, with zero drops or shedding. Higher paced runs failed strict thresholds.
 
 - M1–M3. Live contracts cover the six routes and 15 event schemas. Checked evaluation configuration, authenticating with seeded users, hold expiry, duplicate checkout, mixed quantities, signed payment validation and a 5,000-request race. The live benchmark uses zero simulated declines. Decline and timeout compensation were exercised separately in Docker.
@@ -14,7 +16,7 @@ Check off verified work as it lands. Keep production evidence separate from loca
 
 ### Three-line submission draft
 
-- Blinkut reserves festival stock and confirms paid orders without overselling.
+- Blinkut settled 144,000 orders at 2,178/s including drain with zero oversell in its best 160-client run.
 - Go and Python services use PostgreSQL transactions, Redpanda outboxes and a cached catalog.
 - Next I would isolate storage contention and improve hot-product reservations under sustained load.
 

@@ -879,3 +879,27 @@ All 661,792 accepted orders matched captures and confirmed reservations with zer
 **What we retained.** The first Go version used a 3 ms delay only when a queue started. The single-writer arm used 6 ms, one writer per checkout stage and a longer queue budget. A three-request reservation batch hit its two-second SQL timeout. We restored four checkout lanes. The final version uses an age-based batch window and allows Caddy to keep up to 512 idle connections per upstream for reserve and checkout. Sampled gateway CPU per inserted order fell from roughly 888 to 470 µs between the first and final 128-client Go trials. Timing, CPU load and checkpoint phase all varied.
 
 **Ceiling.** The clean fixed-count run spent 28.33 s issuing reservations and checkouts plus 6.85 s draining confirmations. At a scheduled 3,000/s, 256 virtual users could not keep up. The live projector histogram recorded 169,229 events in the surrounding interval, all within two seconds. Profiling saw inventory locks in 23 and WAL writes waiting in 29 of 33 samples. The database alone used approximately 1.14 ms of CPU per inserted order, the gateway 0.53 ms. At 3,000/s the entire eight-vCPU machine has only 2.67 ms per order. Observed container CPU was about 3.33 ms per inserted order during the sample. This estimate excludes some drain work and is not a precise capacity model. Reaching the target requires less work across the whole pipeline.
+
+## HTTP throughput and confirmed orders
+
+[Public OCI k6 summaries and per-second PostgreSQL commit counts](loadtest/results/oci-http.json). Two VMs in Mumbai, with the full service stack on the same eight-vCPU VM. The generator ran Docker k6 1.3.0. Use MODE=smoke, STRICT=1, RATE=0, N=144000 and VUS=160 with a fresh RUN_ID for the longer fixed-concurrency test. The scheduled test used RATE=2000, N=120000 and VUS=320. Each iteration requests one unit of the same non-flash SKU and checks it out. No pre-reservation, catalog browsing, client polling or injected payment declines. Flash-flagged SKUs retain the waiting room.
+
+HTTP/s counts reserve and checkout calls that returned during the measured scenario, including rejected requests. It excludes setup and teardown. The baseline figure is derived from two successful calls per iteration. Subsequent runs count the calls separately. Accepted/s counts orders. Active/s counts unique confirmed commits during arrivals. Overall/s includes the final payment drain. p95 covers the two client calls in ms. A fixed client count allows arrivals to slow during a stall.
+
+| Trial | Clients | HTTP/s | Accepted/s | Active/s | Overall/s | p95 | Paid | Shed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| bd08180 | 128 | 4591 | 2295 | 2035 | 1718 | 82 | 60000 | 0 |
+| Cache + headers | 128 | 4526 | 2263 | 2017 | 1701 | 84 | 60000 | 0 |
+| Routes first | 128 | 4592 | 2296 | 2036 | 1900 | 81 | 60000 | 0 |
+| Longer run | 160 | 4759 | 2380 | 2271 | 2178 | 97 | 144000 | 0 |
+| Paced 2,000/s | 320 | 3274 | 1634 | 1557 | 1490 | 313 | 98146 | 404 |
+| Repeat | 160 | 3151 | 1574 | 1515 | 1491 | 276 | 143766 | 153 |
+| 6 s DB deadline | 160 | 4432 | 2216 | 2109 | 2056 | 107 | 143981 | 19 |
+
+At 128 clients the original and route-priority builds had nearly identical active throughput. The larger Go token cache indexes 16 digest bits while still matching the complete hash and enforcing expiry. Both Go roles use GOGC=300 and a 256 MiB soft memory limit. Batched inventory confirmations store only the order flag and optional trace in headers. The relay derives the redundant fields from the envelope. Deploy compatible readers first and drain compact rows before reverting to older readers. A 96-order rollback check verifies exact delivered headers and ordered stock snapshots. The gateway matches the two busiest authenticated routes first after the evaluation and preflight guards.
+
+The first 160-client run completed 288,000 HTTP calls in 60.514 s. All 144,000 orders paid, including 137,422 within that window. The final 6,578 settled in 5.62 s. The global catalog histogram recorded 288,003 events within two seconds in the surrounding interval. The 2,000 journeys/s paced run missed the target. It issued 98,550 of 120,000 planned reservations and shed 404. k6 reports 21,449 drops, one fewer than the difference between the plan and issued count. An overlapping WAL checkpoint was observed. These tests do not establish 4,000 paid orders/s.
+
+The repeat shed 153 requests and 81 attempts returned errors. The 81 remaining holds expired, leaving 234 units available. A 2.4 s row lock on a synthetic SKU reproduced a 503. The production override now allows six seconds for a dispatched reservation batch while retaining the 500 ms queue budget. Retry ambiguous responses with the same idempotency key. The last test had zero unexpected errors but missed strict thresholds with 19 rejections. Its 64.971 s arrival window was followed by 5.05 s of drain. Storage stalls and varying load make the timeout's independent throughput effect uncertain.
+
+All seven runs matched confirmed reservations, orders and captures with zero oversell. The four larger runs also matched projected quantities, sales and notification recipients. In the final catalog measurement, 524 of 288,225 events took over two seconds, all within five seconds. A separate 64-client race (bench-1798365147378) granted exactly 500 of 5,000 requests against 500 units. The other 4,500 returned sold out.
