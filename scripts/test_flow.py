@@ -356,18 +356,21 @@ async def test_gateway(client):
 
 
 @local_only
-async def test_monitoring(client):
+async def test_monitoring(client: httpx.AsyncClient):
     gateway = os.getenv("TEST_MONITOR_GATEWAY", "http://gateway").rstrip("/")
     correlation = uuid4().hex
     response = await client.post(
         f"{gateway}/api/checkout",
         json={"reservation_id": str(uuid4())},
-        headers={"X-Correlation-ID": correlation},
+        headers={"X-Correlation-ID": correlation, "Authorization": "Bearer invalid"},
     )
     assert response.status_code == 401
     assert response.headers["X-Correlation-ID"] == correlation
     assert (await client.get(f"{gateway}/grafana/api/health")).status_code == 200
-    query = 'sum(http_requests_total{service="checkout",status="401"})'
+    query = (
+        'sum(http_requests_total{component="checkout-ingress",route="/api/checkout",'
+        'status="401"}) > 0'
+    )
     for _ in range(30):
         samples = (
             (await client.get("http://prometheus:9090/api/v1/query", params={"query": query}))
@@ -378,7 +381,10 @@ async def test_monitoring(client):
             (
                 await client.get(
                     "http://loki:3100/loki/api/v1/query_range",
-                    params={"query": '{service="checkout"} |= "' + correlation + '"'},
+                    params={
+                        "query": f'{{service="checkout"}} |= "{correlation}" '
+                        '| json | code="UNAUTHENTICATED"'
+                    },
                 )
             )
             .raise_for_status()

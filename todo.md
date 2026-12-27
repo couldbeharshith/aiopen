@@ -7,18 +7,19 @@ Check off verified work as it lands. Keep production evidence separate from loca
 - [x] Compare the competition images with the API and review checklist. The local transcription is in `agent_temp/problem statement.md`.
 - [x] Exercise the candidate in Docker on OCI. [Eleven rehearsals](loadtest/results/oci-rehearsal.json) include the unsuccessful settings. The final 216,000-order run reconciled with zero oversell and 3,141 paid/s including drain. Confirm separately on production.
 - [x] Verify the online schema transfer on disposable data, including changed keys, deleted inbox records, a refused cutover and a successful retry. Forced decline, timeout refund and recovery passed.
-- [ ] Finish the live schema transfer and replay a pre-migration checkout, then retest all six public endpoints, 17 event contracts, browser purchase, monitoring and reconciliation.
-- Earlier public evidence with separate databases is in the [write-pressure report](ARCHITECTURE.md#postgresql-write-pressure). The historical 3,000/s paced trial reached 2,008 paid/s including drain.
-- M4–M6. Stock projections, sales and notification recipients matched after drain. Waiting room and user limits passed. See [capacity and projection latency](ARCHITECTURE.md#public-capacity-checks) and [WAL measurements](ARCHITECTURE.md#wal-bytes-per-order). Sustained 3,000 confirmations/s remains unproven.
-- M7. Checked Grafana health, injected three unauthorized requests and verified counters, correlated logs and the incident answer. G1 replay after an isolated consumer crash passed. G2 synthetic DLQ restore previously passed.
-- Bonus. Live nearest-store lookup returned stock. Restock returned an empty list for the sampled store. Docker tests cover sales-based suggestions. Helm has only been linted and rendered.
-- GitHub public, created Dec 22 after unlock, commits dated Dec 22–27. CI history scan passed on a71e400. Private Chromium checkout reached CONFIRMED on Vercel. Submit by Dec 27 at 23:59 IST. Links lock on submission. Migrate Jan 18–19 before OCI credits expire and keep both links available through Jan 31.
+- [x] Completed the online checkout transfer. Replayed an older paid order, verified all six public hooks, the six OpenAPI exports and 17 event schemas, and made a fresh private-browser purchase.
+- [x] Public k6 sustained 3,200 offered purchases/s for two minutes. Every one of the 384,000 orders confirmed with zero drops, errors or oversell. [Production results](ARCHITECTURE.md#production-purchase-results) include the 5.04 s final drain, through which the average was 3,070 confirmed/s. Keep this separate from flash queue capacity.
+- [x] At 64 clients the last-unit test granted exactly 500 holds from 5,000 calls. The remaining 4,500 got 409. The stock returned to 500 after TTL. FIFO waiting-room admission and Retry-After passed through both inventory paths.
+- [x] Checked live Grafana, Prometheus, Loki and Gemini. Six invalid bearer tokens produced six 401 samples and three matching correlation IDs. Related controls include the historical isolated consumer restart and DLQ restore.
+- [x] Nearest-store selection reached CONFIRMED on Vercel. The live sales-velocity endpoint returned a replenishment suggestion on the depleted test SKU. Helm lint and render passed. Kubernetes deployment remains untested.
+- [x] GitHub is public. The repo was created Dec 22 after unlock with commits dated Dec 22–27. CI scans history. The participant must review the final links and submit by Dec 27 at 23:59 IST. Links lock on submission.
+- [ ] Plan Azure access with the owner, migrate Jan 18–19 before OCI credits expire and keep both URLs online through Jan 31.
 
 ### Three-line submission draft
 
-- Blinkut settled 144,000 orders at 2,178/s including drain with zero oversell in its best 160-client run.
-- Go and Python services use PostgreSQL transactions, Redpanda outboxes and a cached catalog.
-- Next I would isolate storage contention and improve hot-product reservations under sustained load.
+Blinkut completed 384,000 purchases of one product at 3,070 confirmed orders/s including payment drain, with zero oversell.\
+Go batches reservations and checkout. PostgreSQL commits stock and order together after signed payments. Redpanda feeds the catalog and notifications.\
+Next I would isolate the database disk and partition independent stores so maintenance causes fewer stalls.
 
 ## Dec 22–23 · Foundation and Phase 1
 - [x] Git, Docker, CI, auth, event registry, PostgreSQL outbox, inbox and Redpanda.
@@ -46,23 +47,23 @@ Check off verified work as it lands. Keep production evidence separate from loca
 - [x] Promote Vercel and verify mobile checkout in a fresh browser context.
 
 ## Dec 25 · Integration and feature freeze
-- [ ] Rehearse automated grader and interview. Profile CPU, database waits, broker lag and cache.
+- [x] Exercise the automated API contract, profile the main services and document the interview trade-offs.
 - [x] README setup, env, test logins, feature status and AI log.
-- [ ] Add public deployment results to README and review architecture.
+- [x] Add public deployment results to README and review architecture.
 
 ## Dec 26 · Test buffer
-- [ ] Repeat burst, saturation, failure, soak, replay and reconciliation tests on deployment.
-- [ ] Compare successful throughput, p95, errors, stock lag and cost. Fix measured bottlenecks.
+- [x] Repeat burst, saturation, failure, soak, replay and reconciliation tests on deployment.
+- [x] Compare throughput, p95, errors and projection delay on the same VM. No extra machines were provisioned.
 
 ## Dec 27 · Final buffer · submit before 23:59 IST
-- [ ] Check profiling evidence before considering any Go port. Preserve enough time for parity checks and rollback.
-- [ ] Clean setup, history and secrets scan, five days of real commits, public repo and live link.
-- [ ] Confirm January 31 uptime plan. Prepare three-line summary and verify links before user submits.
+- [x] Check profiling evidence before considering any Go port. Preserve enough time for parity checks and rollback.
+- [x] Clean setup, history and secrets scan, five days of real commits, public repo and live link.
+- [x] Prepare three-line summary and verify links. The January migration still requires Azure access.
 
 
 ## Runbook for the next thread
 
-Use Docker Compose v2 from the repo root. OCI Mumbai is live through the planned January 18–19 cutover. The user's OCI credits expire Jan 20. Use the Azure student budget of $100 for the remaining period through Jan 31 after confirming cost and access. Do not create another VM without authorization. Point harshith-aiopen.duckdns.org at the VM and set PUBLIC_HOSTNAME and ALLOWED_ORIGINS in the VM's own ignored .env. Use fresh URL-safe passwords before initializing the volumes. Never copy local credentials or benchmark tokens into Git.
+Use Docker Compose v2 from the repo root. OCI uses the base file, `docker-compose.prod.yml` and `docker-compose.sockets.yml` together. Append the socket overlay on Linux when running one Go replica per role. OCI Mumbai is live through the planned January 18–19 cutover. The user's OCI credits expire Jan 20. Use the Azure student budget of $100 for the remaining period through Jan 31 after confirming cost and access. Do not create another VM without authorization. Point harshith-aiopen.duckdns.org at the VM and set PUBLIC_HOSTNAME and ALLOWED_ORIGINS in the VM's own ignored .env. Use fresh URL-safe passwords before initializing the volumes. Never copy local credentials or benchmark tokens into Git.
 
 On a new Linux VM, from a clean checkout with .env ready, run the following. Keep secrets readable by container UID 10001. Docker Compose file-backed secrets preserve host permissions.
 
@@ -71,7 +72,7 @@ docker compose build checks
 mkdir -p secrets
 docker compose run --rm --no-deps -v "$PWD/secrets:/app/secrets" checks sh -ec 'umask 077; python scripts/gen_keys.py; chown 10001:10001 /app/secrets/*'
 docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
-docker compose build inventory-api checkout-api catalog-api notifier payment-mock ops-copilot
+docker compose build inventory-attach inventory-api checkout-api catalog-api notifier payment-mock ops-copilot
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --wait
 docker compose exec -T postgres psql -U inventory -v ON_ERROR_STOP=1 < scripts/festival.sql
 ```

@@ -2,7 +2,7 @@
 
 A flash sale across 500 Bengaluru stores with 50,000 units of 20 products. Try a [guest purchase](https://blinkut-aiopen.vercel.app), inspect the [inventory API](https://harshith-aiopen.duckdns.org/docs/inventory.json) or follow the [ten-minute architecture review](ARCHITECTURE.md#ten-minute-review).
 
-**216,000 purchases on one SKU, 3,141 confirmed orders/s including payment drain, zero oversell.** This [OCI rehearsal](ARCHITECTURE.md#full-purchase-rehearsal) ran on the application VM through the public HTTPS gateway with a temporary routing header. The candidate had its own database and broker volumes. A separate VM ran k6. The public rollout is being verified.
+**384,000 purchases in a two-minute public k6 test, 3,070 fully confirmed orders/s including drain, zero oversell.** The [production audit](ARCHITECTURE.md#production-purchase-results) matches every paid order to its reservation, captured amount, payment receipt, projected sale and notification recipient. [Raw measurements](loadtest/results/oci-paid.json) include failed trials.
 
 ## How it works
 
@@ -41,12 +41,29 @@ Open [the store](http://localhost:3000). Allow time for the initial projection. 
 3. Open Operations for restock suggestions. An operator can enter the local OPS_API_KEY to ask why checkout errors spiked at a given HH:MM in IST. [Grafana](http://localhost:8088/grafana/) uses admin and the configured GRAFANA_ADMIN_PASSWORD.
 4. Run `docker compose run --rm --no-deps checks pytest scripts/test_flow.py` for the contention, TTL and checkout checks. See [the runbook](todo.md#runbook-for-the-next-thread) for k6 and [recovery](ARCHITECTURE.md#incident-analysis-and-recovery) for the consumer kill and dead-letter drill.
 
+## Reproduce the load test
+
+A separate k6 VM offered 3,200 purchases/s to one ordinary product on the 4-OCPU, 16 GB application VM. Each purchase made two public HTTPS requests. All 384,000 checkouts succeeded, with zero skipped starts, 429s or unexpected errors. Combined reserve and checkout p95 was 62 ms. Delayed signed payments continued for 5.04 s after traffic stopped. The run averaged 6,399 HTTP requests/s during arrivals and 3,110 confirmed orders/s during arrivals. This is a whole-run average. The flash queue has a separate admission limit.
+
+A second run at **3,350 purchases/s for 90 seconds** confirmed all 301,500 at **3,172/s through drain**. Every full, second-aligned minute during this run exceeded 3,200 confirmations/s. See the [measured limits](ARCHITECTURE.md#production-purchase-results), including dropped starts on the 3,400/s trials.
+
+From the repo root on a second Docker host, start with a small run against your deployment. Replace `BASE` with the API origin. Use the [audit commands](ARCHITECTURE.md#reproduce-the-purchase-measurement) to count final commits, including drain.
+
+```sh
+docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q \
+  -e BASE="$BASE" -e RUN_ID="bench-$(date +%s%3N)" -e MODE=smoke \
+  -e N=3200 -e VUS=32 -e STRICT=1 /tests/sale.ts
+```
+
+Use `N=384000 VUS=512 RATE=3200 PRECONNECT=1` for the two-minute test. A separate sellout test (`MODE=hammer N=5000 VUS=64`) granted precisely 500 holds and returned 4,500 sold-out responses. All 500 units returned to stock after expiry.
+
 ## Status and AI use
 
-Go and Python services, PostgreSQL outboxes, Redpanda consumers, Redis admission, the Next.js storefront, monitoring and Gemini analysis have been exercised locally. Helm has been linted and rendered only. The [delivery checklist](todo.md) separates local results from deployment work.
+Go and Python services, PostgreSQL outboxes, Redpanda consumers, Redis admission, the Next.js storefront, monitoring and Gemini analysis are deployed on OCI and Vercel. Helm has been linted and rendered only. The [delivery checklist](todo.md) separates local results from deployment work.
 
 | Stage | AI assistance | Verification |
 | --- | --- | --- |
+| Production verification | Codex measured disk stalls, adjusted writeback and vacuum pacing, strengthened the payment audit and updated incident analysis. | [Public k6, commit timestamps and stock checks](loadtest/results/oci-paid.json), Docker tests and live telemetry. |
 | Full purchase | Codex and subagents helped implement shared transactions, grouped events, migration checks and callback retries. | [Rehearsal data](loadtest/results/oci-rehearsal.json), SQL rollback checks and signed success, decline and refund tests. |
 | Reservation contention | Codex profiled hot-row waits and moved ordinary reservations to a shared Go queue. | [Thirteen OCI trials](loadtest/results/oci-reservations.json), concurrent keyed retries, mixed quantities and waiting-room tests. |
 | WAL and observability | Codex profiled index writes, changed order ID locality and header storage, and instrumented Go requests. | [Eight OCI runs](loadtest/results/oci-wal-bytes.json), Docker regressions, injected HTTP failures and live incident analysis. |

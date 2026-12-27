@@ -16,9 +16,14 @@ psql -XqAt -v ON_ERROR_STOP=1 -U checkout -d "${CHECKOUT_DATABASE:-inventory}" \
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT current_setting('track_commit_timestamp') AS tracking \gset
 \if :tracking
-WITH committed AS (
+WITH committed AS MATERIALIZED (
   SELECT extract(epoch FROM pg_xact_commit_timestamp(xmin))::double precision t
   FROM orders WHERE store_id LIKE :'prefix' AND status='CONFIRMED'
+), buckets AS (
+  SELECT floor(t) AS second, count(*) AS commits FROM committed GROUP BY 1
+), histogram AS (
+  SELECT string_agg(json_build_object('epoch_second',second,'commits',commits)::text,
+                    E'\n' ORDER BY second) AS lines FROM buckets
 )
 SELECT json_build_object('confirmed',count(*),'known_commit_timestamps',count(t),
   'active_seconds',:'end'::double precision-:'start'::double precision,
@@ -28,19 +33,16 @@ SELECT json_build_object('confirmed',count(*),'known_commit_timestamps',count(t)
     AND :'end'::double precision)/(:'end'::double precision-:'start'::double precision),
   'first_confirm_epoch_s',min(t),'last_confirm_epoch_s',max(t),
   'drain_s',greatest(0,max(t)-:'end'::double precision),
-  'full_confirmed_rps',count(*)/nullif(max(t)-:'start'::double precision,0))
+  'full_confirmed_rps',count(*)/(greatest(max(t),:'end'::double precision)-:'start'::double precision)
+)::text || E'\n' || (SELECT lines FROM histogram)
 FROM committed
 HAVING count(*)>0 AND count(t)=count(*)
+  AND min(t)>=:'start'::double precision
   AND (:'expected'::bigint=0 OR count(*)=:'expected'::bigint);
 \if :ROW_COUNT
 \else
-DO $$ BEGIN RAISE EXCEPTION 'Missing timestamps or incorrect confirmation count. Retry after drain.'; END $$;
+DO $$ BEGIN RAISE EXCEPTION 'Check commit timestamps, start time, clock sync and expected count.'; END $$;
 \endif
-SELECT json_build_object('epoch_second',floor(extract(epoch FROM pg_xact_commit_timestamp(xmin))),
-                         'commits',count(*))
-FROM orders WHERE store_id LIKE :'prefix' AND status='CONFIRMED'
-GROUP BY floor(extract(epoch FROM pg_xact_commit_timestamp(xmin)))
-ORDER BY floor(extract(epoch FROM pg_xact_commit_timestamp(xmin)));
 \else
 DO $$ BEGIN RAISE EXCEPTION 'Enable track_commit_timestamp in both measurement arms.'; END $$;
 \endif

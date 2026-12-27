@@ -1,6 +1,6 @@
 # Blinkut Flash Sale
 
-**One stock row decides the last unit.** A sale changes inventory and the order in a single durable PostgreSQL transaction after a signed payment callback. The catalog, notifications and analytics consume versioned events independently. [Performance evidence](#full-purchase-rehearsal) counts distinct confirmed orders, including the time to finish delayed callbacks.
+**One stock row decides the last unit.** A sale changes inventory and the order in a single durable PostgreSQL transaction after a signed payment callback. The catalog, notifications and analytics consume versioned events independently. [Performance evidence](#production-purchase-results) counts distinct confirmed orders, including the time to finish delayed callbacks.
 
 ## Ten-minute review
 
@@ -63,7 +63,7 @@ Go serves the two busiest POST routes. Python 3.13 and FastAPI implement the oth
 | POST /api/cart/reserve | Bearer token and store_id, product_id, qty. Returns 201 with reservation_id. Optional Idempotency-Key. Sold out returns 409. Queue exhaustion returns 429 with Retry-After. |
 | POST /api/checkout | Bearer token, required Idempotency-Key and reservation_id. Returns 201 with id, status, reservation_id and amount_paise. Replays return the current order. |
 | GET /api/orders/:id | Only the owner can read the order. A different user gets 404. |
-| POST /api/payments/webhook | X-Signature over the timestamp, dot and original body bytes. Returns 204 on acceptance or duplicate. |
+| POST /api/payments/webhook | X-Signature over the timestamp, dot and original body bytes. Returns 204 for accepted events and single-event duplicates. A conflicting batch returns 409 for individual retry. |
 | GET /api/stores/:storeId/products | Cached listing with product prices, availability, flash flag and version. Supports If-None-Match. |
 | GET /api/notifications | Latest 50 order and hold-expiry events for the authenticated user. |
 
@@ -184,6 +184,64 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 | Phase 2 | Built locally. Catalog, replay, notifications, admission, gateway, contracts, dashboard and k6. Public gateway measured from a separate Docker host. |
 | Phase 3 | Verified in Docker. AI operations, DLQ, chaos, nearby checkout and restock suggestions. Helm rendered. Vercel live against OCI. |
 
+## Production purchase results
+
+Dec 27, OCI Mumbai. [Machine-readable runs](loadtest/results/oci-paid.json) include k6 output, PostgreSQL commit counts for each UTC second, the final ledger and unsuccessful experiments. The checkout and inventory upgrade went live at 13:10 UTC. A replay of a paid order across the switch returned the same ID and amount. The original database remains fenced. The production path uses no test routing header.
+
+**What one purchase measures.** A second OCI VM runs Docker k6 over public HTTPS. A buyer reserves one unit with a bearer token, then checks out using the reservation ID as the idempotency key. The mock captures payment and sends a signed success after a random 0.5–5 s delay. We use 1,000 buyers, one store, one ordinary product and zero random declines for throughput. The final stock count comes from PostgreSQL. A different test exercises flash admission and its queue. Forced declines, timeouts and late-capture refunds use separate runs.
+
+**Denominators.** HTTP/s counts both public POSTs. Accepted/s counts successful checkout responses. Active confirmed/s counts distinct confirmed order rows whose final commits landed during the k6 window. Full confirmed/s divides all confirmed orders by elapsed time from the scheduled sale start through the later of the last response and last confirmation commit. It includes payment drain. Each order stops changing on confirmation. Both VM clocks run NTP. Per-second rates vary. The p95 is the combined HTTP time before payment completes.
+
+| Configuration | Purchases planned | Accepted/s | Confirmed/s active | Confirmed/s full | HTTP pair p95 | k6 drops | 429 | k6 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 144 clients, shared iterations | 216,000 | 3,489 | 3,322 | 3,203 | 65 ms | 0 | 0 | Pass |
+| 3,400/s, 384 clients | 204,000 | 3,209 | 3,057 | 2,971 | 64 ms | 10,961 | 16 | Fail |
+| 3,400/s, earlier writeback | 204,000 | 3,359 | 3,198 | 3,100 | 65 ms | 2,379 | 0 | Fail |
+| 3,400/s, preconnect during vacuum | 204,000 | 2,764 | 2,421 | 2,548 | 259 ms | 38,013 | 0 | Fail |
+| 3,400/s, reduced maintenance budget | 204,000 | 3,396 | 3,118 | 3,133 | 74 ms | 170 | 0 | Fail |
+| 3,400/s, 512 clients after idle | 204,000 | 3,177 | 2,987 | 2,903 | 209 ms | 13,158 | 0 | Fail |
+| 3,200/s, 512 clients, 120 s | 384,000 | 3,199 | 3,110 | 3,070 | 62 ms | 0 | 0 | Pass |
+| 3,350/s, 512 clients, 90 s | 301,500 | 3,349 | 3,221 | 3,172 | 64 ms | 0 | 0 | Pass |
+
+At **3,350 scheduled purchases/s for 90 s** all 301,500 orders settled at 3,171.75/s including the final 5.03 s of callbacks. All 30 complete, UTC-second-aligned 60-second windows within traffic ranged from 3,212 to 3,353 confirmations/s. The separate two-minute run placed 384,000 purchases, including 373,301 confirmations during traffic. Its 60 complete moving minutes ranged from 2,991 to 3,201/s. Both passed k6 strict mode with zero unexpected errors and oversell.
+
+For these paced runs, use `-e VUS=512 -e PRECONNECT=1`. Use `-e RATE=3350 -e N=301500` for 90 seconds or `-e RATE=3200 -e N=384000` for two minutes. The nine-second connection stage makes one ordinary catalog GET per client, with zero reservations. It precedes the scheduled clock. For the closed-loop run below, k6 starts cold and each of 144 clients waits for a response before buying again.
+
+**Independent checks.** The audit refuses missing timestamps, a wrong confirmation count, remaining holds, missing amounts, captures without delivery or a missing payment inbox claim. The expanded pass also matches projected quantities, stock versions and intended recipients. The first four historical production trials used the original payment amount and recipient checks. A new single-pass timestamp query reproduced the complete 216,000-order report byte for byte.
+
+**Last unit and expiry.** For `bench-1798377889913`, 64 clients sent 5,000 reserve attempts against 500 units in 0.886 s. Exactly 500 received a hold, 4,500 received 409, and none were shed. Reserve p95 was 17.46 ms. After expiry the public stats endpoint returned 500 available, zero held, zero confirmed and zero oversell.
+
+### Reproduce the purchase measurement
+
+On the application VM use the production and socket overlays. Use `POSTGRES_SHARED_BUFFERS=3GB`, `POSTGRES_EFFECTIVE_CACHE_SIZE=10GB` and `POSTGRES_MIN_WAL_SIZE=8GB` for the 16 GB OCI VM. Leave fsync, synchronous_commit and track_commit_timestamp on. The separate load generator uses a unique run ID and the deployment's public host. For a small rerun use `N=3200 RATE=0 VUS=32`. The fixed-rate duration is N divided by RATE.
+
+```sh
+RUN_ID=bench-$(date +%s%3N)
+docker run --rm -v "$PWD/loadtest:/tests:ro" grafana/k6:1.3.0 run -q \
+  -e BASE=https://harshith-aiopen.duckdns.org -e RUN_ID="$RUN_ID" \
+  -e MODE=smoke -e STRICT=1 -e N=216000 -e VUS=144 -e RATE=0 /tests/sale.ts
+```
+
+Copy the run ID and k6 fields `start_epoch_s`, `end_epoch_s` and `accepted` into the variables below on the application host. Check the k6 exit code first. A run with a single dropped iteration fails, even when every issued purchase eventually settles. k6 reports scheduled drops independently of the script's N cap. Seed requests, optional connection checks, stats and SQL verification sit outside the sale window.
+
+```sh
+docker compose exec -T postgres sh -s -- "$RUN_ID" "$START" "$END" "$ACCEPTED" < loadtest/settlement.sh
+docker compose exec -T -e CHECK_PROJECTIONS=1 postgres sh -s -- "$RUN_ID" "$ACCEPTED" < loadtest/reconcile.sh
+```
+
+### Sharing an OCI disk
+
+The database, Redpanda, Redis and monitoring share a 100 GB boot volume. During a reservation vacuum the disk read and wrote about 59 MB/s combined. We measured 259 ms p95 and missed starts. Autovacuum stays enabled. The updated PostgreSQL configuration limits maintenance concurrency and gives vacuum and analyze a smaller I/O budget. This delays cleanup, so watch dead tuples, autovacuum progress and free space in longer tests.
+
+On the dedicated OCI host we also tried earlier background writes. The following Linux kernel settings affect the entire host until reboot. They apply to the tuned rows only. The original 144-client result used the host defaults.
+
+```sh
+sudo sysctl -w vm.dirty_background_bytes=16777216 vm.dirty_bytes=100663296 \
+  vm.dirty_writeback_centisecs=100 vm.dirty_expire_centisecs=500
+```
+
+On this host the original values were `vm.dirty_ratio=20`, `vm.dirty_background_ratio=10`, `vm.dirty_writeback_centisecs=500` and `vm.dirty_expire_centisecs=3000`. Setting the ratios restores percentage thresholds. Across trials cache state, checkpoints, maintenance and table size varied. The results describe each full configuration. They cannot isolate the effect of a single setting.
+
 ## Full purchase rehearsal
 
 Dec 27, OCI Mumbai. A separate VM ran Docker k6 over HTTPS through the public Caddy instance. A temporary routing header selected an isolated Docker stack on the same application VM. The normal deployment remained available. These numbers describe that rehearsal. [All eleven runs, including failures](loadtest/results/oci-rehearsal.json) include per-second commits and WAL deltas.
@@ -259,7 +317,7 @@ The catalog projects versioned locations and confirmed quantities keyed by reser
 
 ## Incident analysis and recovery
 
-POST /api/ops/ask with OPS_API_KEY as a bearer token and a JSON question. The most recent HH:MM is IST. Fixed concurrent queries compare two minutes of checkout status increases with the prior two, plus admission, inventory attach, order transitions and up to 200 matching Loki errors. Only the question and aggregates go to Gemini via AsyncOpenAI. IDs stay in the operator response. Missing credentials or provider failure returns telemetry. One operator call at a time, no model dependency in checkout.
+POST /api/ops/ask with OPS_API_KEY as a bearer token and a JSON question. The most recent HH:MM is IST. Fixed concurrent queries compare two minutes of checkout status increases with the prior two, plus admission, order transitions, route and component rates, p95 for reserve, checkout and callbacks, and up to 200 matching Loki errors. Error codes come from an allowlist and never include request bodies. Only the question and aggregates go to Gemini via AsyncOpenAI. IDs stay in the operator response. Missing credentials or provider failure returns telemetry. The model call has a wall-clock timeout. Checkout runs independently. A Dec 27 exercise used six invalid bearer tokens. The Go gateway counted six 401s, Loki showed six UNAUTHENTICATED samples and three matching correlation IDs. The model correctly reported no increase when the previous window had the same count.
 
 Docker incident drill on Dec 24 at 17:55 IST. Two bursts of 12 unauthenticated requests produced 24 Loki 401s and a Prometheus increase estimate of 25.04 vs 0. Gemini identified unauthorized requests and declined to infer a deeper cause. Prometheus extrapolates between scrapes.
 

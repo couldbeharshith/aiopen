@@ -20,8 +20,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(service) (rate(http_requests_total{route!~\"/healthz|/readyz\"}[1m]))",
-          "legendFormat": "{{service}}"
+          "expr": "sum by(component) (rate(http_requests_total{route!~\"/healthz|/readyz\"}[1m]))",
+          "legendFormat": "{{component}}"
         }
       ],
       "gridPos": {
@@ -48,8 +48,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(service) (rate(http_requests_total{status=~\"5..\"}[1m])) or vector(0)",
-          "legendFormat": "{{service}}"
+          "expr": "sum by(component) (rate(http_requests_total{status=~\"5..\"}[1m])) or vector(0)",
+          "legendFormat": "{{component}}"
         }
       ],
       "gridPos": {
@@ -76,8 +76,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95,sum by(le,service) (rate(http_request_duration_seconds_bucket{route!~\"/healthz|/readyz\"}[1m])))",
-          "legendFormat": "{{service}}"
+          "expr": "histogram_quantile(0.95,sum by(le,component) (rate(http_request_duration_seconds_bucket{route!~\"/healthz|/readyz\"}[1m])))",
+          "legendFormat": "{{component}}"
         }
       ],
       "gridPos": {
@@ -123,7 +123,7 @@
     },
     {
       "id": 5,
-      "title": "Reservation outcomes",
+      "title": "Reserve responses by component",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -132,8 +132,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(outcome) (rate(reservation_outcomes_total[1m]))",
-          "legendFormat": "{{outcome}}"
+          "expr": "sum by(component,status) (rate(http_requests_total{route=\"/api/cart/reserve\"}[1m]))",
+          "legendFormat": "{{component}} · {{status}}"
         }
       ],
       "gridPos": {
@@ -179,7 +179,7 @@
     },
     {
       "id": 7,
-      "title": "Admission rejections",
+      "title": "HTTP 429 by component",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -188,8 +188,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(reason) (rate(admission_rejections_total[1m])) or vector(0)",
-          "legendFormat": "{{reason}}"
+          "expr": "sum by(component) (rate(http_requests_total{status=\"429\"}[1m])) or vector(0)",
+          "legendFormat": "{{component}}"
         }
       ],
       "gridPos": {

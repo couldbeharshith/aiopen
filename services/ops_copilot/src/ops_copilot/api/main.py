@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import os
 import re
 import secrets
@@ -20,12 +21,34 @@ IST = timezone(timedelta(hours=5, minutes=30))
 router = create_router()
 busy = asyncio.Lock()
 CHECKOUT = 'http_requests_total{route="/api/checkout"}'
+ROUTES = 'route=~"/api/cart/reserve|/api/checkout|/api/payments/webhook"'
+ERROR_CODES = frozenset(
+    {
+        "UNAUTHENTICATED",
+        "VALIDATION_FAILED",
+        "IDEMPOTENCY_KEY_REUSED",
+        "NOT_FOUND",
+        "RESERVATION_NOT_ACTIVE",
+        "RATE_LIMITED",
+        "OVERLOADED",
+        "ADMISSION_UNAVAILABLE",
+        "DATABASE_UNAVAILABLE",
+        "ORDER_UNAVAILABLE",
+    }
+)
 QUERIES = {
     "http_status": f"sum by(status)(increase({CHECKOUT}[2m]))",
     "previous_http_status": f"sum by(status)(increase({CHECKOUT}[2m] offset 2m))",
     "admission": "sum by(service,reason)(increase(admission_rejections_total[2m]))",
     "orders": "sum by(status)(increase(order_transitions_total[2m]))",
-    "inventory_attach": 'sum by(status)(increase(http_requests_total{route=~".*attach.*"}[2m]))',
+    # Keep forwarded reservations separate from the Go ingress that sent them.
+    "requests_per_second": (
+        f"sum by(component,route,status)(rate(http_requests_total{{{ROUTES}}}[2m]))"
+    ),
+    "p95_seconds": (
+        "histogram_quantile(0.95,sum by(le,component,route)"
+        f"(rate(http_request_duration_seconds_bucket{{{ROUTES}}}[2m])))"
+    ),
 }
 
 
@@ -43,39 +66,52 @@ def window_end(question: str, now: datetime) -> datetime:
     return min(now, minute + timedelta(minutes=1))
 
 
-async def metrics(http, query, end):
+async def metrics(http: httpx.AsyncClient, query: str, end: datetime) -> dict[str, float]:
     response = await http.get(
         "http://prometheus:9090/api/v1/query", params={"query": query, "time": end.timestamp()}
     )
     return {
-        "/".join(row["metric"].values()): round(float(row["value"][1]), 2)
+        "/".join(row["metric"].values()): round(value, 4)
         for row in response.raise_for_status().json()["data"]["result"]
+        if math.isfinite(value := float(row["value"][1]))
     }
 
 
-async def logs(http, end):
+async def logs(http: httpx.AsyncClient, end: datetime) -> dict:
     response = await http.get(
         "http://loki:3100/loki/api/v1/query_range",
         params={
-            "query": '{service="checkout"} |= "checkout" | json | status >= 400 | __error__=""',
+            "query": (
+                '{service="checkout"} |= "/api/checkout" | json | route="/api/checkout" '
+                '| status >= 400 | __error__=""'
+            ),
             "start": int(end.timestamp() - 120) * 10**9,
             "end": int(end.timestamp() * 10**9),
             "limit": 200,
         },
     )
-    counts = Counter()
-    examples = []
+    counts: Counter[str] = Counter()
+    codes: Counter[str] = Counter()
+    examples: list[str] = []
     for stream in response.raise_for_status().json()["data"]["result"]:
         for _, line in stream["values"]:
             item = json.loads(line)
             if item.get("route") == "/api/checkout":
                 counts[str(int(item["status"]))] += 1
-                if len(examples) < 3:
-                    examples.append(item.get("correlation_id"))
-    return {"sampled_errors": dict(counts), "correlation_ids": examples}
+                code = item.get("code")
+                if isinstance(code, str) and code in ERROR_CODES:
+                    codes[code] += 1
+                cid = item.get("correlation_id")
+                if isinstance(cid, str) and len(examples) < 3:
+                    examples.append(cid)
+    return {
+        "sampled_errors": dict(counts),
+        "sampled_codes": dict(codes),
+        "correlation_ids": examples,
+    }
 
 
-async def investigate(end):
+async def investigate(end: datetime) -> dict[str, object]:
     async with httpx.AsyncClient(timeout=4, trust_env=False) as http:
         results = await asyncio.gather(
             *(metrics(http, q, end) for q in QUERIES.values()),
@@ -88,7 +124,7 @@ async def investigate(end):
     }
 
 
-def telemetry_summary(evidence, errors):
+def telemetry_summary(evidence: dict, errors: dict[str, int], codes: dict[str, int]) -> str:
     def estimate(key):
         values = evidence.get(key)
         if not isinstance(values, dict) or not values:
@@ -101,7 +137,10 @@ def telemetry_summary(evidence, errors):
     )
     if not errors:
         return summary + "No matching log samples. Check log ingestion before inferring a cause."
-    code = max(errors, key=errors.get)
+    code = max(errors, key=errors.__getitem__)
+    if codes:
+        reason = max(codes, key=codes.__getitem__)
+        summary += f"{codes[reason]} sampled errors reported {reason}. "
     check = {
         "401": "Check bearer token expiry and issuer.",
         "409": "Check reservation expiry and release events.",
@@ -127,12 +166,13 @@ async def ask(body: Incident, authorization: str = Header("")) -> dict:
         evidence = await investigate(end)
         sample = evidence.get("logs")
         errors = sample.get("sampled_errors", {}) if isinstance(sample, dict) else {}
+        codes = sample.get("sampled_codes", {}) if isinstance(sample, dict) else {}
         report = {
             "end_ist": end.isoformat(),
             "window_seconds": 120,
             "evidence": evidence,
             "source": "telemetry",
-            "answer": telemetry_summary(evidence, errors),
+            "answer": telemetry_summary(evidence, errors, codes),
         }
         key = os.getenv("LLM_API_KEY")
         if not key or (
@@ -143,14 +183,18 @@ async def ask(body: Incident, authorization: str = Header("")) -> dict:
             )
         ):
             return report
-        safe = {**evidence, "logs": errors}
+        safe = {**evidence, "logs": {"sampled_errors": errors, "sampled_codes": codes}}
+        timeout = float(os.getenv("LLM_TIMEOUT_S", "20"))
         try:
-            async with AsyncOpenAI(
-                api_key=key,
-                base_url=os.environ["LLM_BASE_URL"],
-                timeout=float(os.getenv("LLM_TIMEOUT_S", "20")),
-                max_retries=0,
-            ) as client:
+            async with (
+                asyncio.timeout(timeout),
+                AsyncOpenAI(
+                    api_key=key,
+                    base_url=os.environ["LLM_BASE_URL"],
+                    timeout=timeout,
+                    max_retries=0,
+                ) as client,
+            ):
                 result = await client.chat.completions.create(
                     model=os.environ["LLM_MODEL"],
                     reasoning_effort="low",
@@ -159,6 +203,7 @@ async def ask(body: Incident, authorization: str = Header("")) -> dict:
                             "role": "system",
                             "content": "Diagnose in 100 words. Compare estimated 2m HTTP "
                             "counts to prior 2m. Loki sampled, capped at 200. "
+                            "Forwarded traffic appears in two components. Never sum them. "
                             "Empty may mean missing. Separate 401, 409, 429 "
                             "and server faults. Cite counts, uncertainty and one next check. "
                             "Do not invent a spike or infer a root cause without evidence.",
@@ -171,7 +216,7 @@ async def ask(body: Incident, authorization: str = Header("")) -> dict:
                 )
                 if result.choices and (answer := result.choices[0].message.content):
                     report.update(source="model", answer=answer)
-        except OpenAIError:
+        except (OpenAIError, TimeoutError):
             pass
         return report
 

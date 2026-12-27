@@ -9,6 +9,7 @@ const mode = __ENV.MODE || "smoke";
 const n = Number(__ENV.N || (mode === "smoke" ? 5 : 500));
 const vus = Math.min(n, Number(__ENV.VUS || 32));
 const rate = Number(__ENV.RATE || 0);
+const preconnect = __ENV.PRECONNECT === "1";
 const festival = mode === "festival";
 const strict = mode === "smoke" || (__ENV.STRICT === "1" && mode !== "hammer");
 const stores = festival ? Number(__ENV.STORES || 500) : 1;
@@ -24,6 +25,7 @@ if (!["smoke", "hammer", "checkout", "festival"].includes(mode) ||
 const runId = __ENV.RUN_ID || "";
 if (runId && !/^bench-[0-9]{13}$/.test(runId)) throw Error("Invalid RUN_ID");
 const saleStart = new Trend("sale_start_epoch_ms");
+const connections = new Counter("preconnected");
 const attempted = new Counter("attempted");
 const accepted = new Counter("accepted");
 const reserveCalls = new Counter("reserve_calls");
@@ -44,12 +46,24 @@ const checkoutLatency = new Trend("checkout_ms", true);
 
 export const options = {
   scenarios: {
-    sale: rate ? {
-      executor: "constant-arrival-rate", rate, timeUnit: "1s", duration: n / rate + "s",
-      preAllocatedVUs: vus, maxVUs: vus,
-    } : { executor: "shared-iterations", vus, iterations: n, maxDuration: festival ? "12m" : "120s" },
+    ...(preconnect ? {
+      connect: {
+        executor: "per-vu-iterations", exec: "connect", vus, iterations: 1,
+        maxDuration: "8s", gracefulStop: "0s",
+      },
+    } : {}),
+    sale: {
+      startTime: preconnect ? "9s" : "0s",
+      ...(rate ? {
+        executor: "constant-arrival-rate", rate, timeUnit: "1s", duration: n / rate + "s",
+        preAllocatedVUs: vus, maxVUs: vus,
+      } : {
+        executor: "shared-iterations", vus, iterations: n, maxDuration: festival ? "12m" : "120s",
+      }),
+    },
   },
   thresholds: {
+    ...(preconnect ? { preconnected: ["count==" + vus] } : {}),
     attempted: ["count==" + n],
     unexpected_errors: ["rate==0"], oversell: ["count==0"], mismatches: ["count==0"],
     accepted: [strict ? "count==" + n : "count>0"],
@@ -141,6 +155,13 @@ export function setup() {
   return { run, tokens, chunks };
 }
 
+// Optional warm connections. Make no reservations and leave every sale iteration in the test.
+export function connect(data) {
+  const item = sku(data.run, exec.vu.idInTest - 1);
+  const url = base + "/api/stores/" + item.store_id + "/products";
+  connections.add(Number(http.get(url, params("connect")).status === 200));
+}
+
 export default function(data) {
   const i = exec.scenario.iterationInTest;
   if (i >= n) return;
@@ -220,7 +241,9 @@ export function handleSummary(data) {
     start_epoch_s: metric("sale_start_epoch_ms").min / 1000,
     end_epoch_s: metric("sale_start_epoch_ms").min / 1000 + seconds,
     active_seconds: seconds,
-    mode, stores, products, stock, vus, rate, strict, attempted: count("attempted"),
+    mode, stores, products, stock, vus, rate, strict,
+    ...(preconnect ? { preconnected: count("preconnected") } : {}),
+    attempted: count("attempted"),
     dropped: count("dropped_iterations"), accepted: count("accepted"),
     attempted_rps: count("attempted") / seconds, accepted_rps: count("accepted") / seconds,
     ...(mode === "smoke" ? {
