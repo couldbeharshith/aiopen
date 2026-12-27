@@ -1,20 +1,24 @@
 # Blinkut Flash Sale
 
-**Phase 3 · Mumbai OCI and Vercel.** Inventory, checkout, catalog, notifications and mock payments run against PostgreSQL 18 and a single Redpanda broker. [Public bursts](#live-settlement-comparison) exceeded 3,000 accepted checkouts/s. Sustained settlement at 3,000 confirmed orders/s remains open.
+**One stock row decides the last unit.** A sale changes inventory and the order in a single durable PostgreSQL transaction after a signed payment callback. The catalog, notifications and analytics consume versioned events independently. [Performance evidence](#full-purchase-rehearsal) counts distinct confirmed orders, including the time to finish delayed callbacks.
 
 ## Ten-minute review
 
-1. Start with the stock lock and allocation loop in [reserve_batch](services/inventory/migrations/20261223000000_create_inventory.sql) and the [SKU batcher](services/inventory/src/inventory/batcher.py).
-2. Follow [Go checkout admission](services/attach/checkout.go) through the [payment worker](services/checkout/src/checkout/worker/main.py), [signed webhook](services/checkout/src/checkout/api/main.py) and [saga transitions](services/checkout/src/checkout/saga.py).
-3. Inspect the [mock provider](services/payment_mock/src/payment_mock/api/main.py), [inventory transitions](services/inventory/migrations/20261223000100_reservation_transitions.sql) and [end-to-end assertions](scripts/test_flow.py).
+1. Start with [the per-SKU queue](services/attach/reserve.go), [group allocation](services/inventory/migrations/20261227160900_stock_held.sql) and [ordered fallback](services/inventory/migrations/20261223000000_create_inventory.sql).
+2. Follow [checkout](services/attach/checkout.go) into [place_order](services/checkout/migrations/20261227161100_place_order.sql) and [the payment worker](services/checkout/src/checkout/worker/main.py).
+3. Trace [delayed delivery](services/payment_mock/src/payment_mock/api/main.py) into [signature verification](services/checkout/src/checkout/api/main.py), [payment deduplication](services/checkout/migrations/20261227161200_capture_payments.sql) and [stock confirmation](services/inventory/migrations/20261227161000_atomic_capture.sql).
+4. Check the [rollback assertions](scripts/check_capture.sql), [compensation](services/checkout/src/checkout/saga.py), [HTTP tests](scripts/test_flow.py) and [independent ledger audit](loadtest/reconcile.sh).
 
 ## Running system
 
 ```mermaid
 flowchart LR
     C[Client or k6] --> G[Caddy]
-    G --> I[Inventory API ×3]
-    G --> K[Checkout API ×2]
+    G --> Rsv[Go reserve]
+    Rsv -->|flash or compatibility| I[Inventory API]
+    G -->|seed and login| I
+    G --> Ch[Go checkout]
+    G -->|orders and webhook| K[Checkout API]
     G --> Catalog
     G --> Notifier
     G --> Grafana
@@ -22,26 +26,34 @@ flowchart LR
     Ops --> Prometheus
     Ops --> Loki
     Ops -->|aggregates| Gemini
+    Rsv --> Redis
+    Ch --> Redis
     I --> Redis
     K --> Redis
-    K -->|attach| I
-    I --> ID[(Inventory DB)]
-    K --> KD[(Checkout DB)]
-    IW[Inventory worker ×2] <--> ID
-    KW[Checkout worker ×2] <--> KD
+    Rsv --> ID[(Inventory tables)]
+    I --> ID
+    Ch --> KD[(Checkout schema)]
+    K --> KD
+    subgraph PG[One PostgreSQL database, separate roles]
+        KD -->|attach and capture functions| ID
+    end
+    IW[Inventory workers] <--> ID
+    KW[Checkout workers] <--> KD
     KW -->|create or cancel| P[Payment mock]
     P --> PD[(Payments DB)]
     P -->|signed webhook| K
-    IW -->|reservation events| R[Redpanda]
-    R -->|reservation events| KW
-    KW -->|commands and order events| R
+    IW -->|stock events| R[Redpanda]
+    R -->|expiry and release| KW
+    KW -->|compensation commands and outcomes| R
     R -->|commands| IW
     R --> Projector --> ReadDB[(Catalog DB)]
     Catalog --> ReadDB
     R --> Notifier --> Notifications[(Notifier DB)]
 ```
 
-Each persistent service owns one database and role on the same PostgreSQL instance. Redis holds expiring rate budgets and flash queues. API ports stay inside the Compose network. Granian runs one async Python 3.13 process per replica. Each process owns an asyncpg pool. FastAPI exposes OpenAPI, health and readiness endpoints. Structured logs include correlation IDs. RED metrics use route templates on port 9000.
+Go serves the two busiest POST routes. Python 3.13 and FastAPI implement the other APIs, fallbacks and workers. Containers own independent pools, credentials, readiness checks and route-level RED metrics. Redis stores expiring budgets and waiting-room tickets. Only Caddy exposes API traffic to the internet.
+
+**Consistency boundary.** Inventory and checkout share one database, each with its own role, tables, migrations and outbox. Checkout can execute two inventory functions with fixed search paths. It cannot write inventory tables directly. Co-location saves durable commits and removes the gap between attachment and order creation. It couples these two services to the same primary and requires coordinated migrations. Payments, catalog and notifications have separate databases. No network request runs under a stock lock.
 
 ### HTTP contract
 
@@ -68,7 +80,7 @@ Inventory issues Ed25519 access tokens through the eval hook or POST /api/auth/d
 
 PostgreSQL enforces nonnegative counters and **available + held + confirmed = total**. A reserve transfers available to held. Confirm moves held to confirmed. Release and expiry return held stock to available. The database serializes grants under the SKU row lock across all replicas. Transitions lock reservation rows before sorted SKU rows.
 
-The batcher starts immediately on an idle SKU. While one call runs, concurrent requests accumulate for the next batch of up to 256. One lock acquisition covers the batch. PostgreSQL resolves replays before allocating stock. Keyed requests bypass both 250 ms sold-out shortcuts so a retry of the final grant still succeeds. A 150 ms queue budget bounds waiting. The sweeper takes up to 500 due holds using SKIP LOCKED every 500 ms and drains full batches immediately.
+The Go queue collects up to 256 requests per SKU. Small groups wait at most five milliseconds to fill before dispatch. Later arrivals accumulate during SQL execution. Queue waits are bounded at 1,500 ms in Go and 150 ms in Python. An expired queued request receives 429. The database resolves successful keyed retries even after sellout. The sweeper takes up to 500 due holds using SKIP LOCKED every 500 ms and drains full batches immediately.
 
 Reseeding advances the epoch and version, releases active reservations and emits new snapshots. The eval stats independently count held and confirmed units from reservation records. Inventory events contain versioned snapshots for a monotonic read projection.
 
@@ -76,13 +88,13 @@ Reseeding advances the epoch and version, releases active reservations and emits
 
 Caddy binds 127.0.0.1:8088 locally. The production override exposes 80 and 443 with automatic HTTPS for PUBLIC_HOSTNAME and removes database and broker host ports. Set ALLOWED_ORIGINS to the web origin. The gateway overwrites X-Real-IP, filters evaluation routes and never forwards /internal paths.
 
-Generate contracts with `docker compose run --rm --no-deps checks python scripts/export_contracts.py`. GET /docs/{inventory,checkout,payment-mock,catalog,notifier,ops-copilot}.json serves individual OpenAPI files. GET /docs/events.json contains topics, keys and 15 envelope schemas. Payment endpoints under /internal are service-only even though documented.
+Generate contracts with `docker compose run --rm --no-deps checks python scripts/export_contracts.py`. GET /docs/{inventory,checkout,payment-mock,catalog,notifier,ops-copilot}.json serves individual OpenAPI files. GET /docs/events.json contains topics, keys and 17 envelope schemas. Payment endpoints under /internal are service-only even though documented.
 
 ## Admission and overload
 
 An atomic Redis script uses server time to charge IP and user budgets together. Login has a separate IP limit. Each API also caps concurrent mutations before the first Redis request and the database pool bounds acquisition. Overload returns 429 with Retry-After. Redis failure returns 503 on protected writes. Browsing and payment callbacks are independent.
 
-For flash SKUs, reserve itself joins a Redis sorted set once per user. The oldest eligible tickets can consume the current one-second quota. Others receive X-Queue-Position and Retry-After on the same route. Abandoned tickets expire after 120 seconds. No alternate API or client pass is required. The flash flag is cached from inventory for 60 seconds and refreshed after seed. PostgreSQL remains authoritative for grants.
+For flash SKUs, reserve itself joins a Redis sorted set once per user. The oldest eligible tickets can consume the current one-second quota. Others receive X-Queue-Position and Retry-After on the same route. Abandoned tickets expire after 120 seconds. No alternate API or client pass is required. The flash flag is cached from inventory for 60 seconds and refreshed after seed. Go collapses simultaneous cache misses per SKU. Flash requests enter the Python queue before stock allocation. PostgreSQL remains authoritative for grants.
 
 ## Operations
 
@@ -107,35 +119,46 @@ A separate 500-request hammer against 50 units returned 50 grants and 450 sold-o
 ```mermaid
 sequenceDiagram
     participant U as Client
-    participant K as Checkout API
-    participant I as Inventory
-    participant W as Checkout worker
+    participant K as Checkout
+    participant D as PostgreSQL
+    participant W as Worker
     participant P as Payment mock
     U->>K: Reservation and idempotency key
-    K->>K: Bind user and key to reservation
-    K->>I: Attach deterministic order and verify owner
-    I-->>K: SKU, price, quantity and expiry
-    K->>K: Commit order, create action and order.created
-    K-->>U: 201 PENDING_PAYMENT
-    W->>P: Create intent keyed by order
-    P-->>K: Delayed signed callback
-    K->>K: Claim event and commit CONFIRMING with command
-    W->>I: Confirm via outbox and Redpanda
-    I-->>W: reservation.confirmed via outbox and Redpanda
-    W->>W: Commit CONFIRMED with order.confirmed
+    K->>D: Bind key, lock and extend owned hold, insert order with create action
+    D-->>K: Commit
+    K-->>U: 201 with order ID and status
+    W->>D: Lease due actions
+    W->>P: Create intents keyed by order ID
+    P-->>K: Delayed signed webhook
+    alt Valid capture before deadline
+        K->>D: Claim event, confirm stock and orders, append stock.sold
+    else Decline, timeout or unavailable hold
+        K->>D: Record failure, queue release and cancellation
+        W->>P: Cancel or refund
+    end
+    U->>K: GET order status
 ```
 
-- **Duplicate checkout.** The same user and key with a different reservation returns 422. Different keys for one reservation converge on the same order. Bindings persist for this demo. A crash between attach and order creation leaves a bounded hold. Retrying the same reservation recovers it, otherwise the sweeper releases it.
-- **Payment dispatch.** The action lives on the order row. Workers lease up to 64 due rows for three seconds with SKIP LOCKED. They release database locks before HTTP. One batched acknowledgement clears completed actions. Version checks prevent stale responses from overwriting newer actions.
-- **Signed callback.** The body contains event_id, order_id, amount_paise and type (payment.succeeded or payment.failed). X-Signature is t=&lt;unix&gt;,v1=&lt;hex HMAC-SHA256(secret, timestamp + "." + raw body)&gt;. The window is 300 seconds. A stable event ID deduplicates retries. The provider schedules delayed callbacks in PostgreSQL and retries failed delivery up to eight attempts.
-- **Timeout versus success.** The order lock serializes the webhook and timeout worker. A timely success moves to CONFIRMING. Only a reservation.confirmed event finalizes the order. The normal payment deadline is 600 seconds after attach with 60 seconds of inventory grace. Expiry or failure releases stock and schedules cancel. A late capture is refunded, never reallocated from another buyer. A cancel arriving before create leaves a cancellation row to prevent a later charge.
-- **Declines and rejected confirmations.** FAILED or EXPIRED orders issue an idempotent release command. The provider returns REFUNDED for a reversed capture. An already declined intent requires no refund. Repeated cancellation cannot reverse the same payment twice.
+- **Duplicate checkout.** The same user and key with a different reservation returns 422. Different keys for one hold converge on its deterministic order ID. Four Go writers route a given user to the same lane. PostgreSQL unique keys and the reservation lock arbitrate across replicas. A batch returns only after commit.
+- **Durable dispatch.** The order carries its create or cancel action. Workers lease up to 64 due actions for twelve seconds on create and three on cancel using `SKIP LOCKED`. HTTP runs after commit. An accepted intent is keyed by order ID. A lost acknowledgement or worker restart can safely repeat the call. A matching callback clears the lease. The provider persists its delayed callback alongside the outcome.
+- **Signed callbacks.** Each event carries `event_id`, `order_id`, `amount_paise` and `type`. `X-Signature` covers the Unix timestamp, a dot and the unmodified body bytes using HMAC-SHA256. The verifier enforces a 300-second window. The public single-event form and internal arrays of up to 64 events use the same signature. A 409 rolls back the entire array before individual retries. A transport timeout retains the durable retry schedule.
+- **Timeout race.** The order lock serializes expiry and payment. The reservation lock protects attachment and confirmation. Wall-clock expiry is checked after acquiring locks, including time spent waiting for a hot SKU. A valid capture transfers held units into confirmed units and sets the order to `CONFIRMED`. Failure and expiry issue a release command and schedule cancellation. Late captures are refunded. A cancel that beats create leaves a tombstone. The default payment window is 600 seconds with 60 seconds of additional inventory grace.
+- **Grouped events.** A multi-buyer grant on an unlimited SKU emits `stock.held` with the final snapshot and quantity. Keyed, limited, traced and partially satisfiable batches retain ordered per-request decisions. Confirmation emits one `stock.sold` per SKU with each sale’s quantity, amount, buyer, order, reservation, correlation ID and payment event ID. This one committed event feeds both projections. Pending orders use their durable action and need no additional `order.created` publication. Historical order schemas remain decodable.
+
+## Upgrading the original checkout database
+
+Fresh volumes initialize the schema automatically. For an existing installation, keep the source and target on the same PostgreSQL 18 primary. Allow space for a second copy, index builds and WAL. Use the production Compose flags for every command on the VM.
+
+1. Keep the old stack serving. Run `docker compose exec -T postgres bash -s -- prepare < scripts/colocate.sh`. This tracks source mutations by primary key and grants the checkout role a schema in the inventory database.
+2. Apply the checkout migrations in that schema. Deploy compatible projectors and notification consumers before enabling grouped events. Run the script with `sync` instead of `prepare`. Binary COPY and count verification run online. Completed tables can be skipped on retry.
+3. Pause new writes. Let old payment actions, callbacks and outboxes drain. Stop the old checkout writers. Run `finish`. A write fence protects the source while the final delta is applied and verified. Before activation, `abort` can reopen the source. After activation the legacy database stays fenced. Switching back would require migrating subsequent writes.
+4. Apply the inventory migrations, start the new roles and verify an older paid order by retrying its key. Run `docker compose exec -T postgres psql -U postgres -d inventory < scripts/check_capture.sql`. Use `CHECKOUT_DATABASE=checkout` inside the audit container only for historical runs. COPY changed the new rows’ commit timestamps.
 
 ## Read side
 
 The catalog projector applies versioned inventory snapshots and product metadata to its own database. Each API caches up to 2,048 serialized listings. PostgreSQL NOTIFY invalidates entries after commit. Generation guards prevent stale refills, striped locks collapse concurrent misses and the one-second TTL bounds missed notifications. The cache avoids a Redis hop. Browsing made no inventory requests and returned HTTP 200 with all three inventory APIs paused.
 
-Run `docker compose exec catalog-projector python -m catalog.replay` to apply retained events to the read database up to initial partition high watermarks. It leaves live group offsets alone. Repair requires retained snapshots for each SKU. A fresh temporary PostgreSQL database rebuilt 23 stock rows from 6,606 events with the same ordered checksum. The notifier uses the event ID as both notification key and deduplication guard.
+Run `docker compose exec catalog-projector python -m catalog.replay` to apply retained events to the read database up to initial partition high watermarks. It leaves live group offsets alone. Repair requires retained snapshots for each SKU. A fresh temporary PostgreSQL database rebuilt 23 stock rows from 6,606 events with the same ordered checksum. The notifier uses the order ID for grouped confirmations and the event ID for individual events. The sales projection deduplicates by reservation ID.
 
 ## Delivery guarantees and limits
 
@@ -161,8 +184,28 @@ State changes and outgoing events commit together. A relay elected by a PostgreS
 | Phase 2 | Built locally. Catalog, replay, notifications, admission, gateway, contracts, dashboard and k6. Public gateway measured from a separate Docker host. |
 | Phase 3 | Verified in Docker. AI operations, DLQ, chaos, nearby checkout and restock suggestions. Helm rendered. Vercel live against OCI. |
 
+## Full purchase rehearsal
+
+Dec 27, OCI Mumbai. A separate VM ran Docker k6 over HTTPS through the public Caddy instance. A temporary routing header selected an isolated Docker stack on the same application VM. The normal deployment remained available. These numbers describe that rehearsal. [All eleven runs, including failures](loadtest/results/oci-rehearsal.json) include per-second commits and WAL deltas.
+
+| Experiment | Purchases offered | Accepted/s | Confirmed/s during arrivals | Confirmed/s through drain | k6 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Co-located, two workers | 60,000 | 2,131 | 1,907 | 1,808 | Pass |
+| Grouped stock events | 60,000 | 3,039 | 2,375 | 2,426 | Pass |
+| Durable order actions alone for payment creation | 60,000 | 3,457 | 2,305 | 2,684 | Pass |
+| Larger WAL allowance | 216,000 | 3,372 | 3,226 | 3,128 | Failed, eight shed |
+| Two checkout writers | 216,000 | 3,182 | 1,681 | 2,435 | Pass |
+| Four payment dispatchers | 216,000 | 2,616 | 2,511 | 2,467 | Failed |
+| Four writers, two dispatchers, bounded retries | 216,000 | 3,390 | 3,223 | 3,141 | Pass |
+
+The final test sent two requests for each purchase on one standard SKU at 144 concurrent clients. It had 65 ms p95 for the two HTTP calls together, 5.05 seconds of final payment drain and zero oversells. We disabled random declines for throughput and exercised forced decline and delayed capture separately. The flash queue has a separate admission limit. WAL fell from about 10.4 KB per paid order in the two-worker control to 5.7 KB in the final run, including background activity. Checkpoints, table size and cache warmth varied. Comparisons measure the whole configuration.
+
+At 10× load, the hot row still serializes stock mutations. Each incoming request also consumes TLS, Redis and application CPU. Watch oldest queued hold, WAL stalls and unpaid backlog first. Scale gateways independently, split independent SKUs across primaries and retain a single authority for the contested SKU. A broker outage leaves a durable outbox backlog. Projections can lag until it drains. All components currently share one failure domain.
+
 
 ## Change log
+
+The dated sections below record earlier designs and benchmark conditions. Use the opening review for the current request path.
 
 - **1.1** (2026-12-22): Git repo, ignore rules, `AGENTS.md`, this file.
 - **1.2** (2026-12-22): uv workspace, six service skeletons, pinned dependencies, TID251 outbox rule.
@@ -224,7 +267,7 @@ Run scripts/recovery.ps1 locally. SIGKILL of catalog-projector while reseeding a
 
 ## Helm alternative
 
-Docker Compose is the VM target. deploy/helm renders nine deployments and six internal services. Use a dedicated namespace with the same database migrations, topics, Redis, Redpanda, Prometheus and Loki provisioned externally. Create one <workload>-env Secret per deployment with the corresponding Compose environment and blinkut-keys with the Compose signing files. Set registry, tag and broker, then install the chart. Point an external gateway at the API services using deploy/caddy/Caddyfile routes. Helm lint and template passed locally. No Kubernetes cluster run.
+Docker Compose is the VM target. deploy/helm renders eleven deployments and eight internal services. Use a dedicated namespace with the same database migrations, topics, Redis, Redpanda, Prometheus and Loki provisioned externally. Create one <workload>-env Secret per deployment with the corresponding Compose environment and blinkut-keys with the Compose signing files. Set registry, tag and broker, then install the chart. Point an external gateway at the API services using deploy/caddy/Caddyfile routes. Helm lint and template passed in Docker. No Kubernetes cluster run.
 
 ## Web checkout
 

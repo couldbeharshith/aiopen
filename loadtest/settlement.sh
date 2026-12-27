@@ -11,7 +11,7 @@ echo "$run" | grep -Eq '^bench-[0-9]{13}$'
 for t in "$start" "$end"; do echo "$t" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; done
 awk -v s="$start" -v e="$end" 'BEGIN {exit !(e>s)}'
 export PGOPTIONS="-c default_transaction_read_only=on"
-psql -XqAt -v ON_ERROR_STOP=1 -U checkout -d checkout \
+psql -XqAt -v ON_ERROR_STOP=1 -U checkout -d "${CHECKOUT_DATABASE:-inventory}" \
   -v prefix="$run-%" -v start="$start" -v end="$end" -v expected="$expected" <<'SQL'
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT current_setting('track_commit_timestamp') AS tracking \gset

@@ -47,11 +47,14 @@ SQL
     # Attribute each record once, to its first block in the default tablespace.
     set -o pipefail
     {
-      for db in inventory checkout payments catalog notifier; do
+      for db in inventory payments catalog notifier; do
         psql -XAtq -v ON_ERROR_STOP=1 -U "$db" -c "
-          SELECT '1663/' || d.oid || '/' || c.relfilenode || ' ' || d.datname || '.' || c.relname
+          SELECT '1663/' || d.oid || '/' || c.relfilenode || ' ' ||
+            CASE WHEN c.relnamespace='public'::regnamespace THEN d.datname
+                 ELSE c.relnamespace::regnamespace::text END || '.' || c.relname
           FROM pg_class c JOIN pg_database d ON d.datname=current_database()
-          WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('i','r')" || exit 1
+          WHERE c.relnamespace IN ('public'::regnamespace, to_regnamespace('checkout'))
+            AND c.relkind IN ('i','r')" || exit 1
       done
       pg_waldump -p "$PGDATA/pg_wal" -s "${2:?start LSN}" -e "${3:?end LSN}"
     } | awk '

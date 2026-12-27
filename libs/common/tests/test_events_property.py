@@ -29,9 +29,12 @@ from common.events import (
     ReservationCreated,
     ReservationExpired,
     ReservationReleased,
+    Sale,
     SkuEventData,
     StockAdjusted,
+    StockHeld,
     StockSnapshot,
+    StockSold,
     StoreUpserted,
     decode_envelope,
     make_envelope,
@@ -130,6 +133,25 @@ PAYLOADS: dict[type[EventData], st.SearchStrategy[EventData]] = {
         reason=st.sampled_from(["seed", "restock"]),
         is_flash=st.booleans(),
     ),
+    StockHeld: st.builds(StockHeld, **inventory, units=positive, count=positive),
+    StockSold: st.builds(
+        StockSold,
+        **inventory,
+        sales=st.lists(
+            st.builds(
+                Sale,
+                reservation_id=uuids,
+                order_id=uuids,
+                user_id=uuids,
+                qty=positive,
+                amount_paise=non_negative,
+                correlation_id=ids,
+                payment_event_id=uuids,
+            ),
+            min_size=1,
+            max_size=4,
+        ),
+    ),
     StoreUpserted: st.builds(
         StoreUpserted,
         store_id=ids,
@@ -215,6 +237,8 @@ def test_property_15_envelope_round_trip_and_keying(
 
     raw = envelope.to_bytes()
     headers = envelope.kafka_headers("trace")
+    if isinstance(data, (StockHeld, StockSold)):
+        assert headers["has_order"] == "0"
     assert delivery_headers(headers, raw) == headers
     if not isinstance(data, InventoryEventData):
         assert delivery_headers({"traceparent": "trace"}, raw) == headers

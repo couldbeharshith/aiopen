@@ -23,6 +23,9 @@ spec:
             - secretRef: {name: {{ $name }}-env}
           env:
             - {name: KAFKA_BOOTSTRAP_SERVERS, value: {{ $.Values.broker | quote }}}
+            {{- if $svc.role }}
+            - {name: ROLE, value: {{ $svc.role | quote }}}
+            {{- end }}
           ports:
             - {name: metrics, containerPort: 9000}
             {{- if not $svc.worker }}

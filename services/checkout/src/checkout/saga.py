@@ -1,4 +1,4 @@
-from asyncpg import Record
+from asyncpg import PostgresError, Record
 from prometheus_client import Counter
 
 from common import events
@@ -12,7 +12,6 @@ from common.webhooks import PaymentEvent
 transitions = Counter("order_transitions", "Order state transitions", ["status"])
 GROUP = "checkout-saga"
 ORDER_EVENTS = {
-    "CONFIRMED": events.OrderConfirmed,
     "FAILED": events.OrderFailed,
     "EXPIRED": events.OrderExpired,
     "REFUNDED": events.OrderRefunded,
@@ -38,9 +37,7 @@ def transition_events(order: Record, status: str, reason: str | None, version: i
                 reason=reason,
             )
         )
-    if status == "CONFIRMING":
-        messages.append(events.ConfirmReservation(**sku))
-    elif status in ("FAILED", "EXPIRED"):
+    if status in ("FAILED", "EXPIRED"):
         messages.append(events.ReleaseReservation(**sku, reason=reason or status))
     return [
         events.make_envelope(
@@ -88,49 +85,23 @@ async def settle_captures(db: Database, batch: list[PaymentEvent]) -> None:
         raise ProblemError(409, "RETRY_SINGLE", "Repeated payment event ID.")
     if any(event.type != "payment.succeeded" for event in batch):
         raise ProblemError(409, "RETRY_SINGLE", "Deliver failures individually.")
-    async with db.transaction() as conn:
-        rows = await conn.fetch(
-            """WITH incoming AS (
-                 SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::bigint[])
-                   AS p(id,event_id,amount)
-               ), locked AS (
-                 SELECT o.id,o.status,p.event_id FROM orders o JOIN incoming p USING(id)
-                 WHERE o.amount_paise=p.amount
-                 ORDER BY o.id FOR UPDATE OF o
-               ), claimed AS (
-                 INSERT INTO inbox(consumer,event_id)
-                 SELECT 'payments',event_id FROM locked
-                 WHERE status='PENDING_PAYMENT' ORDER BY event_id
-                 ON CONFLICT DO NOTHING RETURNING event_id
-               )
-               UPDATE orders o SET status='CONFIRMING', version=version+1,
-                 action=NULL, run_at=NULL
-               FROM locked JOIN claimed USING(event_id)
-               WHERE o.id=locked.id AND o.deadline>clock_timestamp()
-               RETURNING o.*""",
-            [event.order_id for event in batch],
-            [event.event_id for event in batch],
-            [event.amount_paise for event in batch],
-        )
-        if len(rows) != len(batch):
-            raise ProblemError(409, "RETRY_SINGLE", "Retry each payment individually.")
-        await publish_batch(conn, rows, "CONFIRMING")
-    transitions.labels("CONFIRMING").inc(len(rows))
-
-
-async def publish_batch(conn: Connection, rows: list[Record], status: str):
+    if len({event.order_id for event in batch}) != len(batch):
+        raise ProblemError(409, "RETRY_SINGLE", "Repeated order ID.")
     trace = current_trace_context()
-    headers = {"traceparent": trace.traceparent} if trace else {}
-    commands = [transition_events(row, status, None, row["version"])[0] for row in rows]
-    await conn.execute(
-        """INSERT INTO outbox(topic,key,event_type,payload,headers)
-           SELECT e.*, $5::json FROM unnest($1::text[], $2::text[], $3::text[], $4::json[]) e""",
-        [c.topic for c in commands],
-        [c.partition_key for c in commands],
-        [c.type for c in commands],
-        [c.to_bytes() for c in commands],
-        headers,
-    )
+    async with db.acquire() as conn:
+        try:
+            await conn.execute(
+                "SELECT checkout.capture_payments($1,$2,$3,$4)",
+                [event.order_id for event in batch],
+                [event.event_id for event in batch],
+                [event.amount_paise for event in batch],
+                trace.traceparent if trace else None,
+            )
+        except PostgresError as exc:
+            if exc.sqlstate != "P4009":
+                raise
+            raise ProblemError(409, "RETRY_SINGLE", "Retry each payment individually.") from None
+    transitions.labels("CONFIRMED").inc(len(batch))
 
 
 async def payment_received(db: Database, event: PaymentEvent):
@@ -159,7 +130,24 @@ async def payment_received(db: Database, event: PaymentEvent):
             if order["overdue"]:
                 await transition(conn, order, "EXPIRED", "payment_timeout")
             elif event.type == "payment.succeeded":
-                await transition(conn, order, "CONFIRMING")
+                trace = current_trace_context()
+                captured = await conn.fetchval(
+                    "SELECT inventory.capture_batch($1,$2,$3,$4,$5)",
+                    [order["reservation_id"]],
+                    [event.order_id],
+                    [event.event_id],
+                    [order["correlation_id"]],
+                    trace.traceparent if trace else None,
+                )
+                if captured == 1:
+                    await conn.execute(
+                        """UPDATE orders SET status='CONFIRMED', version=version+1,
+                           action=NULL, run_at=NULL WHERE id=$1""",
+                        event.order_id,
+                    )
+                    transitions.labels("CONFIRMED").inc()
+                else:
+                    await transition(conn, order, "FAILED", "hold_unavailable")
             else:
                 await transition(conn, order, "FAILED", "declined")
         elif order["status"] in ("EXPIRED", "FAILED") and event.type == "payment.succeeded":
@@ -184,47 +172,16 @@ def inventory_subscription(db: Database) -> Subscription:
                 GROUP,
                 event.envelope.id,
             )
-            if not order or order["status"] not in ("PENDING_PAYMENT", "CONFIRMING"):
+            if not order or order["status"] != "PENDING_PAYMENT":
                 return
-            if isinstance(data, events.ReservationConfirmed):
-                if order["status"] == "CONFIRMING":
-                    await transition(conn, order, "CONFIRMED")
-            elif isinstance(data, events.ReservationExpired):
+            if isinstance(data, events.ReservationExpired):
                 await transition(conn, order, "EXPIRED", "hold_expired")
             else:
                 await transition(conn, order, "FAILED", data.reason)
 
-    async def receive_batch(group: list[ConsumedEvent]) -> None:
-        if not isinstance(group[0].envelope.data, events.ReservationConfirmed):
-            for event in group:
-                await receive(event)
-            return
-        async with db.transaction() as conn:
-            rows = await conn.fetch(
-                """WITH incoming AS (
-                     SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::uuid[])
-                       AS i(id,reservation_id,event_id)
-                   ), claimed AS (
-                     INSERT INTO inbox(consumer,event_id)
-                     SELECT $4,event_id FROM incoming ON CONFLICT DO NOTHING RETURNING event_id
-                   )
-                   UPDATE orders o SET status='CONFIRMED',version=version+1
-                   FROM incoming i JOIN claimed USING(event_id)
-                   WHERE o.id=i.id AND o.reservation_id=i.reservation_id AND o.status='CONFIRMING'
-                   RETURNING o.*""",
-                [event.envelope.data.order_id for event in group],
-                [event.envelope.data.reservation_id for event in group],
-                [event.envelope.id for event in group],
-                GROUP,
-            )
-            if rows:
-                await publish_batch(conn, rows, "CONFIRMED")
-        transitions.labels("CONFIRMED").inc(len(rows))
-
     return Subscription(
         frozenset(
             {
-                "reservation.confirmed",
                 "reservation.expired",
                 "reservation.released",
                 "reservation.confirm_failed",
@@ -232,5 +189,4 @@ def inventory_subscription(db: Database) -> Subscription:
         ),
         receive,
         {"has_order": "1"},
-        batch=receive_batch,
     )

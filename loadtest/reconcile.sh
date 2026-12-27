@@ -8,10 +8,12 @@ echo "$run" | grep -Eq '^bench-[0-9]{13}$'
 case "$run" in *[!a-z0-9-]*) exit 2;; esac
 work=$(mktemp -d /dev/shm/blinkut.XXXXXX)
 cd "$work"
-trap 'rm -f inventory orders intents paid selected sold projected buyers notified; rmdir "$work"' EXIT
+trap 'rm -f inventory statuses orders ids intents paid selected sold projected buyers notified; rmdir "$work"' EXIT
 
 query() {
-    psql -XqAt -v ON_ERROR_STOP=1 -U "$1" -F ' ' -v prefix="$run-%"
+    db=$1
+    if [ "$1" = checkout ]; then db=${CHECKOUT_DATABASE:-inventory}; fi
+    psql -XqAt -v ON_ERROR_STOP=1 -U "$1" -d "$db" -F ' ' -v prefix="$run-%"
 }
 
 ledger=$(query inventory <<'SQL'
@@ -37,18 +39,39 @@ query inventory >inventory <<'SQL'
 SELECT order_id,id,qty*unit_price_paise FROM reservations
 WHERE store_id LIKE :'prefix' AND status='CONFIRMED' ORDER BY order_id;
 SQL
-query checkout >orders <<'SQL'
-SELECT id,reservation_id,amount_paise FROM orders
-WHERE store_id LIKE :'prefix' AND status='CONFIRMED' ORDER BY id;
+query checkout >statuses <<'SQL'
+SELECT id,reservation_id,amount_paise,status FROM orders
+WHERE store_id LIKE :'prefix' ORDER BY id;
 SQL
-query payments >intents <<'SQL'
-SELECT order_id,amount_paise FROM intents WHERE status='CAPTURED' ORDER BY order_id;
-SQL
+awk '
+  $4 == "CONFIRMED" { print $1,$2,$3; confirmed++ }
+  $4 == "PENDING_PAYMENT" || $4 == "CONFIRMING" { pending++ }
+  END {
+    printf "Orders: %d total, %d confirmed, %d pending.\n", NR, confirmed, pending > "/dev/stderr"
+    if (pending) exit 1
+  }
+' statuses >orders
 cmp inventory orders
 test "$(wc -l < orders)" -eq "$expected"
+cut -d ' ' -f1 statuses >ids
 cut -d ' ' -f1,3 orders >paid
-join -o 1.1,2.2 orders intents >selected
-cmp paid selected
+# Include failed orders too, so a stray capture fails the comparison.
+query payments >intents <<'SQL'
+BEGIN READ WRITE;
+CREATE TEMP TABLE run_orders (order_id uuid);
+\copy run_orders FROM 'ids'
+ANALYZE run_orders;
+COMMIT;
+BEGIN READ ONLY;
+-- Probe the payment primary key instead of scanning historical captures.
+SET LOCAL enable_hashjoin = off;
+SET LOCAL enable_mergejoin = off;
+SELECT order_id,amount_paise FROM run_orders JOIN intents USING (order_id)
+WHERE status='CAPTURED' ORDER BY order_id;
+COMMIT;
+SQL
+cmp paid intents
+rm inventory statuses orders ids intents paid
 echo "Matched $expected confirmed orders to reservations and captured amounts."
 
 if [ "${CHECK_PROJECTIONS:-0}" = 1 ]; then

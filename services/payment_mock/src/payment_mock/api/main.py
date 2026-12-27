@@ -7,7 +7,7 @@ from uuid import UUID
 
 import aiohttp
 from fastapi import Depends, FastAPI, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 
 from common.app import create_app, create_router, readiness
 from common.auth import AuthSettings, install_auth, load_service_token_verifier, require_service
@@ -119,6 +119,9 @@ async def cancel(order_id: UUID, body: Payment, request: Request):
         return {"status": status}
 
 
+events = TypeAdapter(list[PaymentEvent])
+
+
 def callback_event(row):
     return PaymentEvent(
         event_id=row["event_id"],
@@ -155,23 +158,41 @@ async def deliver(client, settings, row):
 
 
 async def deliver_due(client, settings, rows):
-    if len(rows) > 1 and all(row["status"] == "CAPTURED" for row in rows):
-        body = ("[" + ",".join(callback_event(r).model_dump_json() for r in rows) + "]").encode()
+    captures = [r for r in rows if r["status"] == "CAPTURED"]
+    completed = []
+    if len(captures) > 1:
+        body = events.dump_json([callback_event(r) for r in captures])
         headers = {
             "Content-Type": "application/json",
             "X-Signature": sign(settings.webhook_secret, body, int(time.time())),
-            "X-Correlation-ID": rows[0]["correlation_id"],
+            "X-Correlation-ID": captures[0]["correlation_id"],
         }
+        # Only an explicit conflict needs individual retries. A slow checkout
+        # must not turn one timed-out request into 64 more simultaneous calls.
+        retry_single = False
         try:
             async with client.post(
                 settings.checkout_webhook_url, data=body, headers=headers, allow_redirects=False
             ) as response:
                 if response.status == 204:
-                    return [r["order_id"] for r in rows]
+                    completed = [r["order_id"] for r in captures]
+                elif response.status == 409:
+                    retry_single = True
+                else:
+                    log.warning("payment.batch_retry", size=len(captures), status=response.status)
         except (aiohttp.ClientError, TimeoutError):
-            log.warning("payment.batch_retry", size=len(rows))
-    results = await asyncio.gather(*(deliver(client, settings, row) for row in rows))
-    return [item for item in results if item is not None]
+            log.warning("payment.batch_retry", size=len(captures))
+        if not retry_single:
+            if not completed:
+                # Exhausted intents follow the order's timeout and refund path.
+                limit = settings.webhook_max_attempts
+                completed = [r["order_id"] for r in captures if r["attempts"] >= limit]
+            rows = [r for r in rows if r["status"] != "CAPTURED"]
+    for start in range(0, len(rows), 8):
+        chunk = rows[start : start + 8]
+        results = await asyncio.gather(*(deliver(client, settings, row) for row in chunk))
+        completed.extend(item for item in results if item is not None)
+    return completed
 
 
 async def dispatch(db, settings):
@@ -182,10 +203,12 @@ async def dispatch(db, settings):
         while True:
             try:
                 async with db.acquire() as conn:
+                    # Look up acknowledgements by primary key. A "deliver_at IS NOT NULL"
+                    # filter can make a cached idle-time plan scan every outstanding intent.
                     rows = await conn.fetch(
                         """WITH acknowledged AS (
                              UPDATE intents SET deliver_at=NULL
-                             WHERE order_id=ANY($2::uuid[]) AND deliver_at IS NOT NULL
+                             WHERE order_id=ANY($2::uuid[])
                            )
                            UPDATE intents SET attempts=attempts+1,
                            deliver_at=now()+greatest($1::float8,least(60,2^attempts))

@@ -349,7 +349,7 @@ async def test_gateway(client):
             )
         ).headers
     )
-    assert len((await client.get(gateway + "/docs/events.json")).json()["events"]) == 15
+    assert len((await client.get(gateway + "/docs/events.json")).json()["events"]) == 17
     for service in ("catalog", "inventory", "checkout", "payment-mock", "notifier", "ops-copilot"):
         contract = (await client.get(f"{gateway}/docs/{service}.json")).json()
         assert contract["openapi"].startswith("3.")

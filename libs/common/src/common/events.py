@@ -163,6 +163,35 @@ class StockAdjusted(InventoryEventData):
     is_flash: bool
 
 
+class StockHeld(InventoryEventData):
+    """One final SKU snapshot for a group of successful reservations."""
+
+    event_type: ClassVar[str] = "stock.held"
+
+    units: PositiveInt
+    count: PositiveInt
+
+
+class Sale(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    reservation_id: uuid.UUID
+    order_id: uuid.UUID
+    user_id: uuid.UUID
+    qty: PositiveInt
+    amount_paise: NonNegativeInt
+    correlation_id: NonEmptyStr
+    payment_event_id: uuid.UUID
+
+
+class StockSold(InventoryEventData):
+    """One final SKU snapshot with individually replayable confirmed sales."""
+
+    event_type: ClassVar[str] = "stock.sold"
+
+    sales: Annotated[list[Sale], Field(min_length=1)]
+
+
 class StoreUpserted(EventData):
     event_type: ClassVar[str] = "store.upserted"
 
@@ -341,6 +370,8 @@ EVENT_REGISTRY: Mapping[str, EventSpec[Any]] = _build_registry(
     EventSpec(ReservationExpired, INVENTORY_EVENTS_TOPIC, sku_key),
     EventSpec(ReservationConfirmFailed, INVENTORY_EVENTS_TOPIC, sku_key),
     EventSpec(StockAdjusted, INVENTORY_EVENTS_TOPIC, sku_key),
+    EventSpec(StockHeld, INVENTORY_EVENTS_TOPIC, sku_key),
+    EventSpec(StockSold, INVENTORY_EVENTS_TOPIC, sku_key),
     EventSpec(StoreUpserted, INVENTORY_CATALOG_TOPIC, _store_key),
     EventSpec(ProductUpserted, INVENTORY_CATALOG_TOPIC, _product_key),
     EventSpec(ConfirmReservation, INVENTORY_COMMANDS_TOPIC, sku_key),

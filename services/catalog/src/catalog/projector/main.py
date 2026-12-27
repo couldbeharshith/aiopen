@@ -11,6 +11,7 @@ from common.events import (
     ProductUpserted,
     ReservationConfirmed,
     StockAdjusted,
+    StockSold,
     StoreUpserted,
 )
 from common.kafka.consumer import ConsumedEvent, Subscription
@@ -33,17 +34,20 @@ lag = Histogram(
 
 def stock_args(envelope):
     data = envelope.data
-    sale = data if isinstance(data, ReservationConfirmed) else None
-    return (
+    snapshot = (
         data.store_id,
         data.product_id,
         data.stock.available,
         data.stock.version,
         data.is_flash if isinstance(data, StockAdjusted) else None,
-        sale.reservation_id if sale else None,
-        sale.qty if sale else None,
-        envelope.time,
     )
+    if isinstance(data, StockSold):
+        for sale in data.sales:
+            yield (*snapshot, sale.reservation_id, sale.qty, envelope.time)
+    elif isinstance(data, ReservationConfirmed):
+        yield (*snapshot, data.reservation_id, data.qty, envelope.time)
+    else:
+        yield (*snapshot, None, None, envelope.time)
 
 
 async def project(db: Database, envelope, rest=()):
@@ -71,7 +75,7 @@ async def project(db: Database, envelope, rest=()):
                 envelope.aggregate_version,
             )
         elif isinstance(data, InventoryEventData):
-            rows = [stock_args(envelope), *(stock_args(item) for item in rest)]
+            rows = [row for item in (envelope, *rest) for row in stock_args(item)]
             # Within the atomic batch, intermediate stock versions are not visible.
             # Preserve the first snapshot at an equal version, and keep every
             # confirmed sale even when its stock snapshot is stale.

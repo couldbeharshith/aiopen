@@ -242,13 +242,11 @@ services:
     environment:
       <<: *limits
       ROLE: checkout
-      DATABASE_URL: postgresql://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/checkout
-      INVENTORY_INTERNAL_URL: ${INVENTORY_INTERNAL_URL:-http://inventory-attach:8000}
-      INVENTORY_ATTACH_TIMEOUT_MS: ${INVENTORY_ATTACH_TIMEOUT_MS:-800}
+      DATABASE_URL: postgresql://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/inventory
       RESERVATION_GRACE_S: ${RESERVATION_GRACE_S:-60}
       PAYMENT_WINDOW_S: ${PAYMENT_WINDOW_S:-600}
       JWT_LEEWAY_S: ${JWT_LEEWAY_S:-30}
-    secrets: [jwks.json, service-checkout.pem]
+    secrets: [jwks.json]
     healthcheck:
       test: [CMD, /attach, health]
       interval: 5s
@@ -263,8 +261,7 @@ services:
     restart: unless-stopped
     environment:
       <<: [*inventory-env, *limits]
-      RESERVE_ENABLED: "true"
-      QUEUE_BUDGET_MS: ${RESERVE_QUEUE_BUDGET_MS:-500}
+      QUEUE_BUDGET_MS: ${RESERVE_QUEUE_BUDGET_MS:-1500}
       RESERVE_MAX_QTY: ${RESERVE_MAX_QTY:-10}
       DATABASE_URL: postgresql://inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory
       PAYMENT_WINDOW_S: ${PAYMENT_WINDOW_S:-600}
@@ -360,16 +357,15 @@ services:
       args: {SERVICE: checkout}
     environment:
       <<: [*python-env, *limits]
-      DATABASE_URL: postgresql://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/checkout
+      DATABASE_URL: postgresql://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/inventory
       DB_POOL_MIN_SIZE: ${CHECKOUT_API_DB_POOL_MIN_SIZE:-12}
       DB_POOL_MAX_SIZE: ${CHECKOUT_API_DB_POOL_MAX_SIZE:-20}
       QUEUE_BUDGET_MS: ${QUEUE_BUDGET_MS:-150}
-      INVENTORY_INTERNAL_URL: ${INVENTORY_INTERNAL_URL:-http://inventory-attach:8000}
-      INVENTORY_ATTACH_TIMEOUT_MS: ${INVENTORY_ATTACH_TIMEOUT_MS:-800}
+      PAYMENT_WINDOW_S: ${PAYMENT_WINDOW_S:-600}
       RESERVATION_GRACE_S: ${RESERVATION_GRACE_S:-60}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:?set WEBHOOK_SECRET}
       WEBHOOK_TOLERANCE_S: ${WEBHOOK_TOLERANCE_S:-300}
-    secrets: [jwks.json, service-checkout.pem]
+    secrets: [jwks.json]
     healthcheck: *api-health
     deploy:
       replicas: 2
@@ -381,7 +377,7 @@ services:
     command: [checkout-worker]
     environment:
       <<: *python-env
-      DATABASE_URL: postgresql://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/checkout
+      DATABASE_URL: postgresql://checkout:${CHECKOUT_DB_PASSWORD}@postgres:5432/inventory
       DB_POOL_MAX_SIZE: ${CHECKOUT_WORKER_DB_POOL_MAX_SIZE:-12}
       PAYMENT_MOCK_URL: ${PAYMENT_MOCK_URL:-http://payment-mock:8000}
       PAYMENT_INTENT_TIMEOUT_MS: ${PAYMENT_INTENT_TIMEOUT_MS:-300}

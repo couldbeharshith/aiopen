@@ -6,6 +6,7 @@ from fastapi import FastAPI, Request
 from common.app import create_app, create_router, readiness
 from common.auth import AuthSettings, CurrentUser, install_auth, load_access_token_verifier
 from common.db import Database, DatabaseSettings
+from common.events import OrderConfirmed, StockSold
 from common.kafka.consumer import ConsumedEvent, Subscription
 from common.kafka.settings import KafkaSettings
 from common.server import serve
@@ -20,10 +21,26 @@ async def record_notifications(db: Database, group: list[ConsumedEvent]) -> None
     """Store a contiguous Kafka batch in one durable, idempotent statement."""
     if not group:
         return
-    rows = [
-        (e.id, e.data.user_id, e.type, e.data.reservation_id, e.data.order_id, e.time)
-        for e in (event.envelope for event in group)
-    ]
+    rows = []
+    for event in group:
+        e = event.envelope
+        if isinstance(e.data, StockSold):
+            # The order ID stays stable even if the sales are regrouped during replay.
+            rows.extend(
+                (
+                    sale.order_id,
+                    sale.user_id,
+                    OrderConfirmed.event_type,
+                    sale.reservation_id,
+                    sale.order_id,
+                    e.time,
+                )
+                for sale in e.data.sales
+            )
+        else:
+            rows.append(
+                (e.id, e.data.user_id, e.type, e.data.reservation_id, e.data.order_id, e.time)
+            )
     # Ordinality preserves first-write-wins even if a duplicate ID occurs in this batch.
     # Sort equivalent IDs together while acquiring unique-index locks consistently.
     async with db.acquire() as conn:
@@ -54,6 +71,7 @@ async def lifespan(app: FastAPI):
     types = frozenset(
         {
             "order.confirmed",
+            StockSold.event_type,
             "order.failed",
             "order.refunded",
             "order.expired",

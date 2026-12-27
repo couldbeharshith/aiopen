@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs once, on an empty data directory: one login role and one database per service.
+# Runs once, on an empty data directory.
 set -euo pipefail
 
 create_service_database() {
@@ -13,7 +13,11 @@ SQL
 }
 
 create_service_database inventory "${INVENTORY_DB_PASSWORD:?}"
-create_service_database checkout "${CHECKOUT_DB_PASSWORD:?}"
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname inventory \
+  -v password="${CHECKOUT_DB_PASSWORD:?}" <<'SQL'
+CREATE ROLE checkout LOGIN PASSWORD :'password';
+\i /docker-entrypoint-initdb.d/checkout.psql
+SQL
 create_service_database catalog "${CATALOG_DB_PASSWORD:?}"
 create_service_database payments "${PAYMENTS_DB_PASSWORD:?}"
 create_service_database notifier "${NOTIFIER_DB_PASSWORD:?}"

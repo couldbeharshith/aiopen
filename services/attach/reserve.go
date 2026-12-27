@@ -19,12 +19,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 )
 
-// Cold and flash SKUs go through the existing Python waiting room. Decide
-// before charging either bucket so a forwarded request is counted only once.
+// Decide before charging either bucket. The waiting room charges forwarded requests.
 const reserveRate = `
-if redis.call('GET',table.remove(KEYS)) ~= '0' then return -1 end
+local flash=redis.call('GET',table.remove(KEYS))
+if not flash then return -2 end
+if flash ~= '0' then return -1 end
 ` + rateLua
 
 type sku struct {
@@ -63,8 +65,25 @@ type reserveHandler struct {
 	fallback              http.Handler
 	ttl, maxQty, maxBatch int
 	budget, timeout       time.Duration
+	refresh               singleflight.Group
 	mu                    sync.Mutex
 	queues                map[sku][]reservation
+}
+
+// A cache expiry must not send an entire hot SKU's traffic through the cold path.
+func (s *reserveHandler) refreshFlash(key string, item sku) error {
+	_, err, _ := s.refresh.Do(key, func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+		defer cancel()
+		var flag string
+		err := s.db.QueryRow(ctx, "SELECT is_flash::int::text FROM inventory WHERE store_id=$1 AND product_id=$2",
+			item.Store, item.Product).Scan(&flag)
+		if err != nil {
+			return nil, err
+		}
+		return s.cache.SetNX(ctx, key, flag, time.Minute).Result()
+	})
+	return err
 }
 
 func newReserve(db *pgxpool.Pool, m *metrics) http.HandlerFunc {
@@ -150,6 +169,9 @@ func (s *reserveHandler) handle(w http.ResponseWriter, r *http.Request) {
 	flash := fmt.Sprintf("flash:%d:%s:%s", utf8.RuneCountInString(in.Store), in.Store, in.Product)
 	keys := []string{"ip:/api/cart/reserve:" + r.Header.Get("X-Real-IP"), "user:/api/cart/reserve:" + user.String(), flash}
 	wait, err := s.rate.Run(r.Context(), s.cache, keys, s.limits...).Int()
+	if err == nil && wait == -2 && s.refreshFlash(flash, in.sku) == nil {
+		wait, err = s.rate.Run(r.Context(), s.cache, keys, s.limits...).Int()
+	}
 	if err != nil {
 		fail(503, "ADMISSION_UNAVAILABLE")
 		return

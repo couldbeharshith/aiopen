@@ -1,0 +1,4 @@
+-- Checkout owns its schema. Only inventory's narrow transaction functions cross it.
+GRANT CONNECT ON DATABASE inventory TO checkout;
+CREATE SCHEMA IF NOT EXISTS checkout AUTHORIZATION checkout;
+ALTER ROLE checkout IN DATABASE inventory SET search_path = checkout, pg_temp;

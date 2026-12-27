@@ -1,0 +1,28 @@
+# Optional single-host Linux overlay. Each socket has exactly one serving replica.
+services:
+  inventory-attach:
+    environment:
+      GATEWAY_SOCKET: "true"
+    volumes:
+      - reserve-socket:/run/blinkut
+  checkout-ingress:
+    environment:
+      GATEWAY_SOCKET: "true"
+    volumes:
+      - checkout-socket:/run/blinkut
+  gateway:
+    environment:
+      RESERVE_UPSTREAM: unix//run/reserve/http.sock
+      CHECKOUT_UPSTREAM: unix//run/checkout/http.sock
+    volumes:
+      - reserve-socket:/run/reserve:ro
+      - checkout-socket:/run/checkout:ro
+
+volumes:
+  reserve-socket: &socket
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "uid=10001,gid=10001,mode=0700,size=1m"
+  checkout-socket: *socket

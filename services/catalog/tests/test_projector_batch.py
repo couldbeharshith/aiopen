@@ -12,8 +12,11 @@ from common.db import Database
 from common.events import (
     ReservationConfirmed,
     ReservationCreated,
+    Sale,
     StockAdjusted,
+    StockHeld,
     StockSnapshot,
+    StockSold,
     make_envelope,
 )
 
@@ -108,9 +111,33 @@ async def test_stock_batch_matches_sequential_replay(postgres_url: str, migratio
 
         duplicate = uuid4()
         initial = adjustment(1, 100, True)
-        holds = [reserved(2, 90), reserved(3, 80)]
+        held = StockHeld(
+            store_id="a",
+            product_id="p",
+            stock=StockSnapshot(total=100, available=80, held=20, confirmed=0, version=3, epoch=1),
+            units=10,
+            count=5,
+        )
+        holds = [reserved(2, 90), make_envelope(held, source="inventory")]
+        sold = StockSold(
+            store_id="a",
+            product_id="p",
+            stock=stock(4, 7),
+            sales=[
+                Sale(
+                    reservation_id=reservation,
+                    order_id=uuid4(),
+                    user_id=uuid4(),
+                    qty=qty,
+                    amount_paise=100 * qty,
+                    correlation_id="checkout",
+                    payment_event_id=uuid4(),
+                )
+                for reservation, qty in [(duplicate, 2), (uuid4(), 1)]
+            ],
+        )
         group = [
-            confirmed("a", 4, 7, duplicate, 2),
+            make_envelope(sold, source="inventory"),
             confirmed("a", 2, 8, uuid4(), 3),
             confirmed("a", 4, 6, uuid4(), 1),
             confirmed("b", 9, 4, uuid4(), 4),
@@ -139,8 +166,8 @@ async def test_stock_batch_matches_sequential_replay(postgres_url: str, migratio
             ("a", "p", 7, 4, True),
             ("b", "p", 4, 9, False),
         ]
-        assert len(before[1]) == 4
-        assert sum(row["qty"] for row in before[1]) == 10
+        assert len(before[1]) == 5
+        assert sum(row["qty"] for row in before[1]) == 11
 
         # StockAdjusted shares versions at reseed; fallback preserves
         # equal-version flash flips, and replay must not duplicate sales.

@@ -33,8 +33,10 @@
 			path /api/cart/reserve
 			header Authorization *
 		}
-		reverse_proxy @reserve inventory-attach:8000 {
+		reverse_proxy @reserve {$RESERVE_UPSTREAM:inventory-attach:8000} {
 			transport http {
+				keepalive 50s
+				compression off
 				keepalive_idle_conns_per_host 512
 			}
 		}
@@ -43,8 +45,10 @@
 			path /api/checkout
 			header Authorization *
 		}
-		reverse_proxy @authenticatedCheckout checkout-ingress:8000 {
+		reverse_proxy @authenticatedCheckout {$CHECKOUT_UPSTREAM:checkout-ingress:8000} {
 			transport http {
+				keepalive 50s
+				compression off
 				keepalive_idle_conns_per_host 512
 			}
 		}

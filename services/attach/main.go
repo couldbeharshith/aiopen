@@ -5,34 +5,15 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
-	"sync/atomic"
 	"time"
-
-	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-type authorization struct {
-	token string
-	until time.Time
-}
-
-type server struct {
-	metrics metrics
-	db      *pgxpool.Pool
-	key     ed25519.PublicKey
-	hold    int
-	skew    time.Duration
-	cached  atomic.Pointer[authorization]
-}
 
 func publicKey(kid string) ed25519.PublicKey {
 	var doc struct {
@@ -50,84 +31,7 @@ func publicKey(kid string) ed25519.PublicKey {
 			}
 		}
 	}
-	panic("missing checkout verification key")
-}
-
-func (s *server) authorized(header string) bool {
-	token, ok := strings.CutPrefix(header, "Bearer ")
-	if !ok || len(token) > 4096 {
-		return false
-	}
-	if hit := s.cached.Load(); hit != nil && hit.token == token && time.Now().Before(hit.until) {
-		return true
-	}
-	claims := new(jwt.RegisteredClaims)
-	parsed, err := jwt.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) { return s.key, nil },
-		jwt.WithValidMethods([]string{"EdDSA"}), jwt.WithAudience("inventory"), jwt.WithIssuer("checkout"),
-		jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(s.skew))
-	if err != nil || !parsed.Valid || parsed.Header["kid"] != "checkout" || claims.IssuedAt == nil {
-		return false
-	}
-	s.cached.Store(&authorization{token, claims.ExpiresAt.Add(s.skew)})
-	return true
-}
-
-const attachSQL = `
-SELECT outcome, to_jsonb(r) - 'outcome' ||
- jsonb_build_object('amount_paise', qty * unit_price_paise)
-FROM inventory.attach_reservation($1,$2,$3,make_interval(secs => $4)) r`
-
-func (s *server) attach(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r.Header.Get("Authorization")) {
-		http.Error(w, "Unauthorized", 401)
-		return
-	}
-	var body struct {
-		Order *uuid.UUID `json:"order_id"`
-		User  *uuid.UUID `json:"user_id"`
-	}
-	id, err := uuid.Parse(r.PathValue("id"))
-	raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
-	if err != nil || readErr != nil || json.Unmarshal(raw, &body) != nil || body.Order == nil || body.User == nil {
-		http.Error(w, "Invalid reservation", 422)
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Millisecond)
-	conn, err := s.db.Acquire(ctx)
-	cancel()
-	if err != nil {
-		w.Header().Set("Retry-After", "1")
-		http.Error(w, "Overloaded", 429)
-		return
-	}
-	defer conn.Release()
-	ctx, cancel = context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	var outcome string
-	var response []byte
-	err = conn.QueryRow(ctx, attachSQL, id, *body.Order, *body.User, float64(s.hold)).Scan(&outcome, &response)
-	if err != nil {
-		w.Header().Set("Retry-After", "1")
-		http.Error(w, "Database unavailable", 503)
-		return
-	}
-	switch outcome {
-	case "NOT_FOUND":
-		http.Error(w, "Unknown reservation", 404)
-		return
-	case "NOT_ACTIVE":
-		http.Error(w, "Inactive reservation", 409)
-		return
-	case "ALREADY_ATTACHED":
-		w.Header().Set("Idempotent-Replayed", "true")
-	case "ATTACHED":
-	default:
-		http.Error(w, "Unknown outcome", 500)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(response)
+	panic("missing identity verification key")
 }
 
 func seconds(name string) int {
@@ -164,19 +68,14 @@ func main() {
 		panic("database pool unavailable")
 	}
 	defer db.Close()
-	s := server{key: publicKey("checkout"), hold: seconds("PAYMENT_WINDOW_S") + seconds("RESERVATION_GRACE_S"), skew: time.Duration(seconds("JWT_LEEWAY_S")) * time.Second}
 	mux := http.NewServeMux()
-	s.metrics.prefix = "inventory_attach"
+	var m metrics
 	if checkoutMode {
-		s.metrics.post(mux, "checkout", "/api/checkout", newCheckout(db))
-		s.metrics.prefix = "checkout_ingress"
+		m.prefix = "checkout_ingress"
+		m.post(mux, "checkout", "/api/checkout", newCheckout(db))
 	} else {
-		s.db = db
-		if os.Getenv("RESERVE_ENABLED") == "true" {
-			s.metrics.post(mux, "inventory", "/api/cart/reserve", newReserve(db, &s.metrics))
-		}
-		s.metrics.post(mux, "inventory", "/internal/reservations/attach", s.attachMany)
-		s.metrics.post(mux, "inventory", "/internal/reservations/{id}/attach", s.attach)
+		m.prefix = "inventory_attach"
+		m.post(mux, "inventory", "/api/cart/reserve", newReserve(db, &m))
 	}
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if db.Ping(r.Context()) != nil {
@@ -184,8 +83,20 @@ func main() {
 		}
 	})
 	srv := http.Server{Addr: ":8000", Handler: mux, ReadTimeout: 3 * time.Second, WriteTimeout: 13 * time.Second, IdleTimeout: 60 * time.Second}
+	if os.Getenv("GATEWAY_SOCKET") == "true" {
+		// Each role owns a private volume. A restart can leave its old socket behind.
+		const path = "/run/blinkut/http.sock"
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			panic(err)
+		}
+		listener, err := net.Listen("unix", path)
+		if err != nil {
+			panic(err)
+		}
+		go func() { panic(srv.Serve(listener)) }()
+	}
 	go func() {
-		monitor := http.Server{Addr: ":9000", Handler: http.HandlerFunc(s.metrics.serve), ReadHeaderTimeout: 3 * time.Second}
+		monitor := http.Server{Addr: ":9000", Handler: http.HandlerFunc(m.serve), ReadHeaderTimeout: 3 * time.Second}
 		panic(monitor.ListenAndServe())
 	}()
 	panic(srv.ListenAndServe())

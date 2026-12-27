@@ -2169,6 +2169,375 @@
       },
       "topic": "inventory.events.v1"
     },
+    "stock.held": {
+      "key": "store_id:product_id",
+      "schema": {
+        "$defs": {
+          "StockHeld": {
+            "description": "One final SKU snapshot for a group of successful reservations.",
+            "properties": {
+              "count": {
+                "exclusiveMinimum": 0,
+                "title": "Count",
+                "type": "integer"
+              },
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "stock": {
+                "$ref": "#/$defs/StockSnapshot"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              },
+              "units": {
+                "exclusiveMinimum": 0,
+                "title": "Units",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "store_id",
+              "product_id",
+              "stock",
+              "units",
+              "count"
+            ],
+            "title": "StockHeld",
+            "type": "object"
+          },
+          "StockSnapshot": {
+            "properties": {
+              "available": {
+                "minimum": 0,
+                "title": "Available",
+                "type": "integer"
+              },
+              "confirmed": {
+                "minimum": 0,
+                "title": "Confirmed",
+                "type": "integer"
+              },
+              "epoch": {
+                "minimum": 0,
+                "title": "Epoch",
+                "type": "integer"
+              },
+              "held": {
+                "minimum": 0,
+                "title": "Held",
+                "type": "integer"
+              },
+              "total": {
+                "minimum": 0,
+                "title": "Total",
+                "type": "integer"
+              },
+              "version": {
+                "minimum": 0,
+                "title": "Version",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "available",
+              "held",
+              "confirmed",
+              "version",
+              "epoch"
+            ],
+            "title": "StockSnapshot",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/StockHeld"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "stock.held",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[StockHeld]",
+        "type": "object"
+      },
+      "topic": "inventory.events.v1"
+    },
+    "stock.sold": {
+      "key": "store_id:product_id",
+      "schema": {
+        "$defs": {
+          "Sale": {
+            "properties": {
+              "amount_paise": {
+                "minimum": 0,
+                "title": "Amount Paise",
+                "type": "integer"
+              },
+              "correlation_id": {
+                "minLength": 1,
+                "title": "Correlation Id",
+                "type": "string"
+              },
+              "order_id": {
+                "format": "uuid",
+                "title": "Order Id",
+                "type": "string"
+              },
+              "payment_event_id": {
+                "format": "uuid",
+                "title": "Payment Event Id",
+                "type": "string"
+              },
+              "qty": {
+                "exclusiveMinimum": 0,
+                "title": "Qty",
+                "type": "integer"
+              },
+              "reservation_id": {
+                "format": "uuid",
+                "title": "Reservation Id",
+                "type": "string"
+              },
+              "user_id": {
+                "format": "uuid",
+                "title": "User Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "reservation_id",
+              "order_id",
+              "user_id",
+              "qty",
+              "amount_paise",
+              "correlation_id",
+              "payment_event_id"
+            ],
+            "title": "Sale",
+            "type": "object"
+          },
+          "StockSnapshot": {
+            "properties": {
+              "available": {
+                "minimum": 0,
+                "title": "Available",
+                "type": "integer"
+              },
+              "confirmed": {
+                "minimum": 0,
+                "title": "Confirmed",
+                "type": "integer"
+              },
+              "epoch": {
+                "minimum": 0,
+                "title": "Epoch",
+                "type": "integer"
+              },
+              "held": {
+                "minimum": 0,
+                "title": "Held",
+                "type": "integer"
+              },
+              "total": {
+                "minimum": 0,
+                "title": "Total",
+                "type": "integer"
+              },
+              "version": {
+                "minimum": 0,
+                "title": "Version",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "available",
+              "held",
+              "confirmed",
+              "version",
+              "epoch"
+            ],
+            "title": "StockSnapshot",
+            "type": "object"
+          },
+          "StockSold": {
+            "description": "One final SKU snapshot with individually replayable confirmed sales.",
+            "properties": {
+              "product_id": {
+                "minLength": 1,
+                "title": "Product Id",
+                "type": "string"
+              },
+              "sales": {
+                "items": {
+                  "$ref": "#/$defs/Sale"
+                },
+                "minItems": 1,
+                "title": "Sales",
+                "type": "array"
+              },
+              "stock": {
+                "$ref": "#/$defs/StockSnapshot"
+              },
+              "store_id": {
+                "minLength": 1,
+                "title": "Store Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "store_id",
+              "product_id",
+              "stock",
+              "sales"
+            ],
+            "title": "StockSold",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "aggregate_id": {
+            "minLength": 1,
+            "title": "Aggregate Id",
+            "type": "string"
+          },
+          "aggregate_version": {
+            "minimum": 0,
+            "title": "Aggregate Version",
+            "type": "integer"
+          },
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Causation Id"
+          },
+          "correlation_id": {
+            "minLength": 1,
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/$defs/StockSold"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "title": "Time",
+            "type": "string"
+          },
+          "type": {
+            "const": "stock.sold",
+            "minLength": 1,
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "source",
+          "time",
+          "correlation_id",
+          "aggregate_id",
+          "aggregate_version",
+          "data"
+        ],
+        "title": "Envelope[StockSold]",
+        "type": "object"
+      },
+      "topic": "inventory.events.v1"
+    },
     "store.upserted": {
       "key": "store:id",
       "schema": {

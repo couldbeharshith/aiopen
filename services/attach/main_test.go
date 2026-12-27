@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -23,35 +21,6 @@ func TestOrderIDCutover(t *testing.T) {
 	id := uuid.MustParse("01a2b400-c8c0-7abc-9abc-000000000012")
 	if orderIDFor(id).String() != "01a2b400-c8c0-8abc-9abc-000000000012" {
 		t.Fatal("ordered mapping changed")
-	}
-}
-
-func TestServiceToken(t *testing.T) {
-	pub, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := server{key: pub}
-	sign := func(aud string, expiry time.Time) string {
-		token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.RegisteredClaims{
-			Issuer: "checkout", Audience: jwt.ClaimStrings{aud}, IssuedAt: jwt.NewNumericDate(time.Now()), ExpiresAt: jwt.NewNumericDate(expiry),
-		})
-		token.Header["kid"] = "checkout"
-		raw, err := token.SignedString(priv)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return "Bearer " + raw
-	}
-	future := time.Now().Add(time.Minute)
-	valid := sign("inventory", future)
-	if !s.authorized(valid) || !s.authorized(valid) {
-		t.Fatal("valid checkout token rejected")
-	}
-	for _, h := range []string{"", valid + "x", sign("payments", future), sign("inventory", time.Now().Add(-time.Minute))} {
-		if s.authorized(h) {
-			t.Fatal("invalid token accepted")
-		}
 	}
 }
 
@@ -78,34 +47,6 @@ func TestCheckoutCaller(t *testing.T) {
 	}
 }
 
-func TestBatchRetryPreservesBindingsAndOrder(t *testing.T) {
-	bodies := make(chan []byte, 2)
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		bodies <- body
-		if len(bodies) == 1 {
-			w.WriteHeader(503)
-			return
-		}
-		json.NewEncoder(w).Encode([]result{{Status: 409}, {Status: 200, details: details{Qty: 3}}})
-	}))
-	defer provider.Close()
-	t.Setenv("INVENTORY_INTERNAL_URL", provider.URL)
-	c := checkout{http: provider.Client(), serviceToken: "test", refresh: time.Now().Add(time.Minute)}
-	first, second := make(chan result, 1), make(chan result, 1)
-	q := make(chan request, 2)
-	q <- request{attachment{Correlation: "first"}, first}
-	q <- request{attachment{Correlation: "second"}, second}
-	close(q)
-	c.group(q)
-	if len(bodies) != 2 || !bytes.Equal(<-bodies, <-bodies) {
-		t.Fatal("retry changed the batch")
-	}
-	if (<-first).Status != 409 || (<-second).Qty != 3 {
-		t.Fatal("result mapped to wrong request")
-	}
-}
-
 func TestCancelledWriterSkipsQueue(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -121,6 +62,25 @@ func TestCancelledWriterSkipsQueue(t *testing.T) {
 		job.done <- nil
 		t.Fatal("cancelled request reached the database queue")
 	}
+}
+
+func TestCheckoutDeadlineWhileQueued(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := make(writer, 1)
+	done := make(chan error, 1)
+	go func() { done <- w.submit(ctx, nil) }()
+	job := <-w
+	cancel()
+	select {
+	case err := <-done:
+		if err != context.Canceled || job.ctx.Err() == nil {
+			t.Fatal("queued checkout outlived the request")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("handler waited for a late database result")
+	}
+	job.done <- nil
 }
 
 func TestCheckoutMetrics(t *testing.T) {

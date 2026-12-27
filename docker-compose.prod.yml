@@ -17,12 +17,13 @@ services:
   checkout-ingress:
     cpu_shares: 1024
     environment:
+      GOMAXPROCS: "3"
       GOGC: "300"
       GOMEMLIMIT: 256MiB
-      INVENTORY_ATTACH_TIMEOUT_MS: "${INGRESS_ATTACH_TIMEOUT_MS:-3000}"
   inventory-attach:
     cpu_shares: 1024
     environment:
+      GOMAXPROCS: "3"
       GOGC: "300"
       GOMEMLIMIT: 256MiB
       # Allow an already dispatched batch to finish during short disk stalls.

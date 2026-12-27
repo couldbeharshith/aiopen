@@ -4,13 +4,11 @@ Check off verified work as it lands. Keep production evidence separate from loca
 
 ## Dec 27 · Submission check against the screenshots
 
-- [PostgreSQL write-pressure audit](ARCHITECTURE.md#postgresql-write-pressure) reconciled nine runs. All three longer runs matched catalog stock, sales and recipients. Report 2,008 paid/s including drain on the scheduled run. Keep 3,000/s open.
-
-- [Full-flow verification](ARCHITECTURE.md#http-throughput-and-confirmed-orders) completed on OCI. Keep the failed paced run in the report. The six-second reservation call deadline reduced exposure to short stalls. Investigate checkpoint latency before raising concurrency.
-
-- Latest live inventory run. [Reservation results](ARCHITECTURE.md#inventory-reservation-contention) cover the full hot-SKU reserve and checkout path. All 30,000 paid in the 500/s paced trial, with zero drops or shedding. Higher paced runs failed strict thresholds.
-
-- M1–M3. Live contracts cover the six routes and 15 event schemas. Checked evaluation configuration, authenticating with seeded users, hold expiry, duplicate checkout, mixed quantities, signed payment validation and a 5,000-request race. The live benchmark uses zero simulated declines. Decline and timeout compensation were exercised separately in Docker.
+- [x] Compare the competition images with the API and review checklist. The local transcription is in `agent_temp/problem statement.md`.
+- [x] Exercise the candidate in Docker on OCI. [Eleven rehearsals](loadtest/results/oci-rehearsal.json) include the unsuccessful settings. The final 216,000-order run reconciled with zero oversell and 3,141 paid/s including drain. Confirm separately on production.
+- [x] Verify the online schema transfer on disposable data, including changed keys, deleted inbox records, a refused cutover and a successful retry. Forced decline, timeout refund and recovery passed.
+- [ ] Finish the live schema transfer and replay a pre-migration checkout, then retest all six public endpoints, 17 event contracts, browser purchase, monitoring and reconciliation.
+- Earlier public evidence with separate databases is in the [write-pressure report](ARCHITECTURE.md#postgresql-write-pressure). The historical 3,000/s paced trial reached 2,008 paid/s including drain.
 - M4–M6. Stock projections, sales and notification recipients matched after drain. Waiting room and user limits passed. See [capacity and projection latency](ARCHITECTURE.md#public-capacity-checks) and [WAL measurements](ARCHITECTURE.md#wal-bytes-per-order). Sustained 3,000 confirmations/s remains unproven.
 - M7. Checked Grafana health, injected three unauthorized requests and verified counters, correlated logs and the incident answer. G1 replay after an isolated consumer crash passed. G2 synthetic DLQ restore previously passed.
 - Bonus. Live nearest-store lookup returned stock. Restock returned an empty list for the sampled store. Docker tests cover sales-based suggestions. Helm has only been linted and rendered.
