@@ -207,6 +207,9 @@ Dec 27, OCI Mumbai. [Machine-readable runs](loadtest/results/oci-paid.json) incl
 | 3,600/s, 512 clients, 90 s | 324,000 | 3,557 | 2,507 | 2,806 | 148 ms | 3,629 | 0 | Fail |
 | 3,350/s, integrated gate, 90 s | 301,500 | 3,349 | 3,244 | 3,174 | 56 ms | 0 | 0 | Pass |
 | 3,250/s, integrated gate, 180 s | 585,000 | 3,249 | 3,126 | 3,160 | 64 ms | 153 | 0 | Fail |
+| ecaaabe, 3,350/s, 90 s | 301,500 | 2,709 | 2,603 | 2,565 | 394 ms | 57,643 | 0 | Fail |
+| ecaaabe, same settings, repeat | 301,500 | 3,345 | 2,716 | 2,983 | 77 ms | 388 | 0 | Fail |
+| ecaaabe, 3,200/s, 120 s | 384,000 | 3,190 | 3,098 | 3,062 | 75 ms | 1,129 | 0 | Fail |
 
 At **3,350 scheduled purchases/s for 90 s** all 301,500 orders settled at 3,171.75/s including the final 5.03 s of callbacks. All 30 complete, UTC-second-aligned 60-second windows within traffic ranged from 3,212 to 3,353 confirmations/s. The separate two-minute run placed 384,000 purchases, including 373,301 confirmations during traffic. Its 60 complete moving minutes ranged from 2,991 to 3,201/s. Both passed k6 strict mode with zero unexpected errors and oversell.
 
@@ -221,6 +224,12 @@ For these paced runs, use `-e VUS=512 -e PRECONNECT=1`. Use `-e RATE=3350 -e N=3
 **Independent checks.** The audit refuses missing timestamps, a wrong confirmation count, remaining holds, missing amounts, captures without delivery or a missing payment inbox claim. The expanded pass also matches projected quantities, stock versions and intended recipients. The first four historical production trials used the original payment amount and recipient checks. A new single-pass timestamp query reproduced the complete 216,000-order report byte for byte.
 
 **Last unit and expiry.** For `bench-1798377889913`, 64 clients sent 5,000 reserve attempts against 500 units in 0.886 s. Exactly 500 received a hold, 4,500 received 409, and none were shed. Reserve p95 was 17.46 ms. After expiry the public stats endpoint returned 500 available, zero held, zero confirmed and zero oversell.
+
+### Cache and error response review
+
+On ecaaabe the first 90 s test issued 243,858 purchases. Disk utilization peaked at 99.7% and PostgreSQL wrote 169,487 full-page images. The identical repeat confirmed 301,114 orders at 2,983/s including drain, with 388 dropped starts and 77 ms HTTP pair p95. Both reconciled with zero oversell. The variation prevents attributing a checkout throughput improvement to the patch. The 120 s run at 3,200/s confirmed 382,872 at 3,062/s through drain, with 1,129 dropped starts. It failed strict mode. All 60 full one-minute windows within traffic measured 3,075 to 3,200 confirmations/s. No reservations were left held.
+
+On the application VM the median cached listing call fell from 2.58 to 1.30 µs over seven sets of 50,000 calls per image. The cache still coalesced 80 misses and refused a stale refill during invalidation. On public HTTPS the new quantity appeared after 106 ms and the ETag changed. Three Go microbenchmark samples per variant gave median flash key construction of 100 vs 55 ns and error encoding of 1,304 vs 313 ns. Error allocations dropped from 15 to 2. These are isolated costs. A separate 5,000-request sellout test granted 500 holds and returned 4,500 conflicts at 5,081 requests/s with zero oversell. All 500 units returned after TTL.
 
 ### 500-store festival
 

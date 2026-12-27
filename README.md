@@ -2,7 +2,7 @@
 
 A flash sale across 500 Bengaluru stores with 50,000 units of 20 products. Try a [guest purchase](https://blinkut-aiopen.vercel.app), inspect the [inventory API](https://harshith-aiopen.duckdns.org/docs/inventory.json) or follow the [ten-minute architecture review](ARCHITECTURE.md#ten-minute-review).
 
-**384,000 purchases in a two-minute public k6 test, 3,070 fully confirmed orders/s including drain, zero oversell.** The [production audit](ARCHITECTURE.md#production-purchase-results) matches every paid order to its reservation, captured amount, payment receipt, projected sale and notification recipient. [Raw measurements](loadtest/results/oci-paid.json) include failed trials.
+**Verified two-minute run on 1c4c995 with production tuning** — 384,000 purchases, 3,070 fully confirmed orders/s including drain, zero oversell. [Later runs on ecaaabe](ARCHITECTURE.md#cache-and-error-response-review) had zero oversell but missed the strict arrival target. The [production audit](ARCHITECTURE.md#production-purchase-results) matches every paid order to its reservation, captured amount, payment receipt, projected sale and notification recipient. [Raw measurements](loadtest/results/oci-paid.json) include failed trials.
 
 The separate [500-store flash test](ARCHITECTURE.md#500-store-festival) exercises all 10,000 store-product pairs, catalog reads and queue admission. All 50,000 purchases confirmed at 1,170/s including drain, with 3,950 public HTTP requests/s, zero rejected purchases and zero oversell. All 130,000 catalog updates landed within 500 ms.
 
