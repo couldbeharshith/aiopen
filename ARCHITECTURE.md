@@ -206,10 +206,13 @@ Dec 27, OCI Mumbai. [Machine-readable runs](loadtest/results/oci-paid.json) incl
 | 3,350/s, 512 clients, 90 s | 301,500 | 3,349 | 3,221 | 3,172 | 64 ms | 0 | 0 | Pass |
 | 3,600/s, 512 clients, 90 s | 324,000 | 3,557 | 2,507 | 2,806 | 148 ms | 3,629 | 0 | Fail |
 | 3,350/s, integrated gate, 90 s | 301,500 | 3,349 | 3,244 | 3,174 | 56 ms | 0 | 0 | Pass |
+| 3,250/s, integrated gate, 180 s | 585,000 | 3,249 | 3,126 | 3,160 | 64 ms | 153 | 0 | Fail |
 
 At **3,350 scheduled purchases/s for 90 s** all 301,500 orders settled at 3,171.75/s including the final 5.03 s of callbacks. All 30 complete, UTC-second-aligned 60-second windows within traffic ranged from 3,212 to 3,353 confirmations/s. The separate two-minute run placed 384,000 purchases, including 373,301 confirmations during traffic. Its 60 complete moving minutes ranged from 2,991 to 3,201/s. Both passed k6 strict mode with zero unexpected errors and oversell.
 
 The updated Go admission path repeated the 90 s trial with 301,500 confirmations, zero drops, zero errors and zero oversell. It sustained **3,173.51 confirmed/s including 4.99 s drain**, 6,699 HTTP/s and 56 ms combined request p95. All 30 full moving minutes during traffic ranged from 3,238 to 3,353 confirmations/s.
+
+In the three-minute extension k6 issued 584,848 of 585,000 planned purchases. Its scheduler reported 153 dropped iterations, so **strict mode failed**. Every issued order confirmed, with zero HTTP errors, rejections or oversell. The ledger measured 3159.77 confirmations/s including 5.07 s drain. Across 120 complete moving minutes the rate ranged from 3037 to 3255 confirmations/s.
 
 Offering 3,600/s during maintenance overran this setup. k6 reported 3,629 dropped starts and the last payment took 24.10 s after traffic ended. All 320,372 issued purchases reconciled. The full rate fell to 2,806/s.
 
