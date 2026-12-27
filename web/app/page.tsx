@@ -4,6 +4,9 @@ import {
   Zap,
   MapPin,
   ChevronDown,
+  Copy,
+  Server,
+  ExternalLink,
   Activity,
   ShoppingBag,
   ArrowRight,
@@ -15,6 +18,57 @@ import {
 import { Box, Rangoli } from "./Art";
 
 const base = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8088";
+function BackendInfo() {
+  const [copied, setCopied] = useState(false);
+  const origin = base.replace(/\/$/, "");
+  const url = useRef<HTMLAnchorElement>(null);
+
+  async function copyUrl() {
+    try {
+      await navigator.clipboard.writeText(origin);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      if (url.current) window.getSelection()?.selectAllChildren(url.current);
+    }
+  }
+
+  return (
+    <aside className="backend" aria-label="Backend API">
+      <div className="backend-inner">
+        <div className="endpoint">
+          <Server size={16} aria-hidden="true" />
+          <strong>API</strong>
+          <a ref={url} href={origin + "/docs/inventory.json"} target="_blank"
+            rel="noopener noreferrer" title="Open inventory OpenAPI specification">
+            {origin}
+          </a>
+          <button onClick={copyUrl} aria-label={copied ? "Copied" : "Copy API URL"}
+            title={copied ? "Copied" : "Copy API URL"}>
+            {copied ? <Check size={16} /> : <Copy size={16} />}
+          </button>
+        </div>
+        <details>
+          <summary>Backend info <ChevronDown size={15} /></summary>
+          <div className="backend-panel">
+            <ol>
+              <li><b>Go</b> batches reservations by store and SKU.</li>
+              <li><b>Redis</b> admits flash buyers in FIFO order.</li>
+              <li><b>PostgreSQL</b> confirms stock and orders atomically after signed payments.</li>
+              <li><b>Redpanda</b> carries versioned outbox events to refresh cached listings.</li>
+              <li><b>3,070 paid orders/s</b> over a two-minute single-SKU test, including drain, with zero oversell.</li>
+            </ol>
+            <a href="https://github.com/couldbeharshith/aiopen/blob/main/ARCHITECTURE.md#production-purchase-results"
+              target="_blank" rel="noopener noreferrer">
+              Benchmark results <ExternalLink size={14} />
+            </a>
+          </div>
+        </details>
+      </div>
+    </aside>
+  );
+}
+
 type Item = {
   product_id: string;
   name: string;
@@ -327,6 +381,7 @@ export default function Home() {
           </button>
         </nav>
       </header>
+      <BackendInfo />
       <main>
         {ops ? (
           <Operations key={store} store={store} />

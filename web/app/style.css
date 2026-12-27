@@ -297,6 +297,109 @@ a {
   margin: 10px 12px 0 0;
   color: var(--blue);
 }
+.backend {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: #f3f0ff;
+  border-bottom: 1px solid #ddd6fa;
+  color: var(--blue);
+  font-size: 13px;
+}
+.backend-inner {
+  width: min(1160px, 92%);
+  margin: auto;
+  position: relative;
+  padding: 5px 0;
+}
+.endpoint, .backend summary, .backend-panel a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.backend a {
+  margin: 0;
+  font-weight: 700;
+  text-underline-offset: 3px;
+}
+.endpoint a {
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+.endpoint a:hover {
+  text-decoration: underline;
+}
+.endpoint svg, .endpoint button {
+  flex-shrink: 0;
+}
+.endpoint button, .backend summary {
+  background: transparent;
+  color: var(--blue);
+  border-radius: 8px;
+  min-height: 34px;
+  cursor: pointer;
+  padding: 7px;
+}
+.backend summary {
+  position: absolute;
+  top: 5px;
+  right: 0;
+  font-weight: 800;
+  list-style: none;
+  padding-inline: 12px;
+  background: white;
+  border: 1px solid #d9d1fb;
+}
+.backend summary::-webkit-details-marker {
+  display: none;
+}
+.endpoint button:hover, .backend summary:hover {
+  background: #e4ddff;
+}
+.backend details[open] summary svg {
+  transform: rotate(180deg);
+}
+.backend-panel {
+  max-height: 55dvh;
+  overflow: auto;
+  padding: 10px 0 14px;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.backend-panel ol {
+  margin: 0 0 12px;
+  padding-left: 22px;
+}
+.backend-panel li {
+  padding: 3px 0 3px 5px;
+}
+.backend-panel li::marker {
+  color: var(--blue);
+  font-weight: 800;
+}
+.backend-panel a {
+  width: fit-content;
+}
+@media (max-width: 620px) {
+  .backend-inner {
+    padding: 4px 0 6px;
+  }
+  .endpoint {
+    font-size: 12px;
+    gap: 5px;
+  }
+  .endpoint button {
+    margin-left: auto;
+  }
+  .backend summary {
+    position: static;
+    width: fit-content;
+    padding: 5px 9px;
+    min-height: 30px;
+    font-size: 12px;
+  }
+}
 @media (max-width: 960px) {
   .grid {
     grid-template-columns: repeat(3, 1fr);

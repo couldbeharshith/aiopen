@@ -18,6 +18,8 @@ The catalog batches compatible event types in partition order. [The full festiva
 4. Go coalesces both ordinary and flash requests. Keep Redis quota, ticket TTL, sorted-set keys and retry headers compatible with Python. Traced requests use Python inventory. The cross-service FIFO regression uses a Unicode SKU and the default 50/s quota. Both use `inventory.reserve_batch`. Changes to stock.held or stock.sold must include projectors, notifications, event registry, OpenAPI exports, tests and compatibility with retained events. Deploy readers first. The order carries its durable payment action. No direct broker writes from handlers.
 5. Compose regression results include forced decline, timeout and refund, mixed quantities, concurrent checkout, signed callbacks, expiry and waiting-room behavior. The new SQL checks run inside PostgreSQL as postgres with all fixtures rolled back. Use a disposable stack for forced failures. Never pause the live projector for a chaos drill.
 
+The storefront reads NEXT_PUBLIC_API_BASE_URL at build time for both requests and the sticky API strip. Keep the displayed origin in sync with requests. The five Backend info points link to the measured production runs. Deploy web separately through the linked Vercel project.
+
 ## Working agreement
 
 - The user authorized focused tests and meaningful commits and pushes to origin/main throughout this project. Stage files by name and keep commit messages under 15 words. Update this file and ARCHITECTURE.md together. No submission or new paid resources without explicit approval.

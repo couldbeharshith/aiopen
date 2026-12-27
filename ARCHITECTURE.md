@@ -367,6 +367,8 @@ Docker Compose is the VM target. deploy/helm renders eleven deployments and eigh
 
 ## Web checkout
 
+The sticky API strip displays the configured origin on both views. Copy gives the base URL, the address opens the inventory OpenAPI spec, and Backend info links to the k6 comparison. The benchmark figure is a historical single-SKU result.
+
 The Next.js app in web/app talks directly to Caddy. Catalog reads refresh every three seconds while visible. A guest token lives in memory. A purchase keeps its idempotency key across retries in the open dialog, including a lost checkout response. Reloading the tab discards guest identity. Operator credentials are entered separately and never bundled. Docker Chromium verified BLR-001 direct checkout, fallback to BLR-002, search, categories, operations and switching to BLR-500. Both payments reached CONFIRMED. A fresh Chromium session on Vercel also completed nearby fulfillment against OCI over HTTPS.
 
 ## Deployment · Dec 24
