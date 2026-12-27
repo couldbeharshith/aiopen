@@ -15,7 +15,7 @@
 flowchart LR
     C[Client or k6] --> G[Caddy]
     G --> Rsv[Go reserve]
-    Rsv -->|flash or compatibility| I[Inventory API]
+    Rsv -->|tracing or validation fallback| I[Inventory API]
     G -->|seed and login| I
     G --> Ch[Go checkout]
     G -->|orders and webhook| K[Checkout API]
@@ -94,7 +94,7 @@ Generate contracts with `docker compose run --rm --no-deps checks python scripts
 
 An atomic Redis script uses server time to charge IP and user budgets together. Login has a separate IP limit. Each API also caps concurrent mutations before the first Redis request and the database pool bounds acquisition. Overload returns 429 with Retry-After. Redis failure returns 503 on protected writes. Browsing and payment callbacks are independent.
 
-For flash SKUs, reserve itself joins a Redis sorted set once per user. The oldest eligible tickets can consume the current one-second quota. Others receive X-Queue-Position and Retry-After on the same route. Abandoned tickets expire after 120 seconds. No alternate API or client pass is required. The flash flag is cached from inventory for 60 seconds and refreshed after seed. Go collapses simultaneous cache misses per SKU. Flash requests enter the Python queue before stock allocation. PostgreSQL remains authoritative for grants.
+For flash SKUs, reserve itself joins a Redis sorted set once per user. The oldest eligible tickets can consume the current one-second quota. Others receive X-Queue-Position and Retry-After on the same route. Abandoned tickets expire after 120 seconds. No alternate API or client pass is required. The flash flag is cached from inventory for 60 seconds and refreshed after seed. Go collapses simultaneous cache misses per SKU. Go evaluates both request budgets and the flash queue in one Redis call. A missing flag costs no ticket or budget. The Python tracing and validation fallback uses the same keys. A 120-buyer regression checks both directions of the handoff. Under the default 50/s quota the first 50 get holds, the next 70 keep their ranks, and position 51 starts a second retry interval. PostgreSQL remains authoritative for grants.
 
 ## Operations
 
@@ -205,8 +205,11 @@ Dec 27, OCI Mumbai. [Machine-readable runs](loadtest/results/oci-paid.json) incl
 | 3,200/s, 512 clients, 120 s | 384,000 | 3,199 | 3,110 | 3,070 | 62 ms | 0 | 0 | Pass |
 | 3,350/s, 512 clients, 90 s | 301,500 | 3,349 | 3,221 | 3,172 | 64 ms | 0 | 0 | Pass |
 | 3,600/s, 512 clients, 90 s | 324,000 | 3,557 | 2,507 | 2,806 | 148 ms | 3,629 | 0 | Fail |
+| 3,350/s, integrated gate, 90 s | 301,500 | 3,349 | 3,244 | 3,174 | 56 ms | 0 | 0 | Pass |
 
 At **3,350 scheduled purchases/s for 90 s** all 301,500 orders settled at 3,171.75/s including the final 5.03 s of callbacks. All 30 complete, UTC-second-aligned 60-second windows within traffic ranged from 3,212 to 3,353 confirmations/s. The separate two-minute run placed 384,000 purchases, including 373,301 confirmations during traffic. Its 60 complete moving minutes ranged from 2,991 to 3,201/s. Both passed k6 strict mode with zero unexpected errors and oversell.
+
+The updated Go admission path repeated the 90 s trial with 301,500 confirmations, zero drops, zero errors and zero oversell. It sustained **3,173.51 confirmed/s including 4.99 s drain**, 6,699 HTTP/s and 56 ms combined request p95. All 30 full moving minutes during traffic ranged from 3,238 to 3,353 confirmations/s.
 
 Offering 3,600/s during maintenance overran this setup. k6 reported 3,629 dropped starts and the last payment took 24.10 s after traffic ended. All 320,372 issued purchases reconciled. The full rate fell to 2,806/s.
 
@@ -224,8 +227,11 @@ The flash test seeds 500 stores × 20 products × five units. Each of 96 clients
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Same-type batches, Python flash | 2,303 | 713 | 50,000 | 0 | 33,683 / 130,000 | Pass |
 | Mixed batches, Python flash | 2,039 | 637 | 49,986 | 14 | 129,926 / 129,972 | Fail |
+| Mixed batches, Go flash | 3,950 | 1,170 | 50,000 | 0 | 130,000 / 130,000 | Pass |
 
-The histogram measures time from event creation through the projection commit. Counts include setup and are global to this deployment, sampled from 40 s before purchases to 60 s after the last confirmation. Both runs balanced inventory, payments, sales and recipients with zero oversell. The second shed 14 reservations and therefore failed strict mode.
+The Go run completed 150,000 public calls in 37.976 seconds. The p95 for listing, reserve and checkout together was 117 ms. Including 4.75 s of payment drain, the full purchase rate rose 64% over the first run. All 130,000 projection observations were within 500 ms.
+
+The histogram measures time from event creation through the projection commit. Counts include setup and are global to this deployment, sampled from 40 s before purchases (or six seconds before generator launch for Go) to 60 s after the last confirmation. All three runs balanced inventory, payments, sales and recipients with zero oversell. The second shed 14 reservations and therefore failed strict mode.
 
 Reproduce with `-e MODE=festival -e STRICT=1 -e STORES=500 -e PRODUCTS=20 -e N=50000 -e VUS=96` instead of the smoke parameters below. Run both SQL checks for the resulting run ID.
 

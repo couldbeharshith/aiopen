@@ -260,7 +260,9 @@ func newWriter(db *pgxpool.Pool) writer {
 	return w
 }
 
-const rateLua = `
+const rateLua = rateBudget + "return 0"
+
+const rateBudget = `
 local t=redis.call('TIME')
 local now=t[1]*1000000+t[2]
 local next={}
@@ -273,5 +275,4 @@ end
 for i,key in ipairs(KEYS) do
   redis.call('SET',key,next[i],'PX',math.ceil((next[i]-now)/1000))
 end
-return 0
 `

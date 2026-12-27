@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,12 +23,25 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// Decide before charging either bucket. The waiting room charges forwarded requests.
+// A missing flag (-1) costs no budget. A queued buyer gets -(position + 1).
+// Use the same Redis tickets as inventory.admission for traced requests and retries.
 const reserveRate = `
-local flash=redis.call('GET',table.remove(KEYS))
-if not flash then return -2 end
-if flash ~= '0' then return -1 end
-` + rateLua
+local sku=table.remove(KEYS)
+local flash=redis.call('GET',sku)
+if flash ~= '0' and flash ~= '1' then return -1 end
+` + rateBudget + `
+if flash == '0' then return 0 end
+local user,limit,ttl=ARGV[5],tonumber(ARGV[6]),tonumber(ARGV[7])
+local queue,used='queue:'..sku,'used:'..sku
+redis.call('ZREMRANGEBYSCORE',queue,'-inf',now-ttl*1000000)
+redis.call('ZADD',queue,'NX',now,user)
+redis.call('EXPIRE',queue,ttl)
+local rank=redis.call('ZRANK',queue,user)
+if rank+(tonumber(redis.call('GET',used)) or 0)>=limit then return -rank-2 end
+redis.call('ZREM',queue,user)
+if redis.call('INCR',used)==1 then redis.call('PEXPIRE',used,1000) end
+return 0
+`
 
 type sku struct {
 	Store   string `json:"store_id"`
@@ -64,6 +78,7 @@ type reserveHandler struct {
 	db                    *pgxpool.Pool
 	fallback              http.Handler
 	ttl, maxQty, maxBatch int
+	flashRate, ticketTTL  int
 	budget, timeout       time.Duration
 	refresh               singleflight.Group
 	mu                    sync.Mutex
@@ -90,15 +105,17 @@ func newReserve(db *pgxpool.Pool, m *metrics) http.HandlerFunc {
 	target := &url.URL{Scheme: "http", Host: "inventory-api:8000"}
 	s := &reserveHandler{
 		metrics: m, admission: newAdmission(reserveRate), db: db,
-		fallback: httputil.NewSingleHostReverseProxy(target),
-		ttl:      seconds("RESERVATION_TTL_S"),
-		maxQty:   seconds("RESERVE_MAX_QTY"),
-		maxBatch: seconds("RESERVE_BATCH_MAX_SIZE"),
-		budget:   time.Duration(seconds("QUEUE_BUDGET_MS")) * time.Millisecond,
-		timeout:  time.Duration(seconds("RESERVE_CALL_TIMEOUT_MS")) * time.Millisecond,
-		queues:   make(map[sku][]reservation),
+		fallback:  httputil.NewSingleHostReverseProxy(target),
+		ttl:       seconds("RESERVATION_TTL_S"),
+		maxQty:    seconds("RESERVE_MAX_QTY"),
+		maxBatch:  seconds("RESERVE_BATCH_MAX_SIZE"),
+		flashRate: seconds("ADMISSION_RATE"),
+		ticketTTL: seconds("ADMISSION_PASS_TTL_S"),
+		budget:    time.Duration(seconds("QUEUE_BUDGET_MS")) * time.Millisecond,
+		timeout:   time.Duration(seconds("RESERVE_CALL_TIMEOUT_MS")) * time.Millisecond,
+		queues:    make(map[sku][]reservation),
 	}
-	if s.maxBatch == 0 || s.ttl == 0 {
+	if s.maxBatch == 0 || s.ttl == 0 || s.flashRate == 0 || s.ticketTTL == 0 {
 		panic("invalid reserve settings")
 	}
 	return s.handle
@@ -111,7 +128,7 @@ func (s *reserveHandler) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Correlation-ID", cid)
 	fail := func(status int, code string) {
-		if status >= 429 {
+		if status >= 429 && w.Header().Get("Retry-After") == "" {
 			w.Header().Set("Retry-After", "1")
 		}
 		w.Header().Set("Content-Type", "application/problem+json")
@@ -167,20 +184,31 @@ func (s *reserveHandler) handle(w http.ResponseWriter, r *http.Request) {
 		job.key = &k
 	}
 	flash := fmt.Sprintf("flash:%d:%s:%s", utf8.RuneCountInString(in.Store), in.Store, in.Product)
-	keys := []string{"ip:/api/cart/reserve:" + r.Header.Get("X-Real-IP"), "user:/api/cart/reserve:" + user.String(), flash}
-	wait, err := s.rate.Run(r.Context(), s.cache, keys, s.limits...).Int()
-	if err == nil && wait == -2 && s.refreshFlash(flash, in.sku) == nil {
-		wait, err = s.rate.Run(r.Context(), s.cache, keys, s.limits...).Int()
+	buyer := user.String()
+	keys := []string{"ip:/api/cart/reserve:" + r.Header.Get("X-Real-IP"), "user:/api/cart/reserve:" + buyer, flash}
+	var args [7]any
+	copy(args[:4], s.limits)
+	args[4], args[5], args[6] = buyer, s.flashRate, s.ticketTTL
+	wait, err := s.rate.Run(r.Context(), s.cache, keys, args[:]...).Int()
+	if err == nil && wait == -1 && s.refreshFlash(flash, in.sku) == nil {
+		wait, err = s.rate.Run(r.Context(), s.cache, keys, args[:]...).Int()
 	}
 	if err != nil {
 		fail(503, "ADMISSION_UNAVAILABLE")
 		return
 	}
-	if wait < 0 {
+	switch {
+	case wait == -1:
 		forward()
 		return
-	}
-	if wait > 0 {
+	case wait < -1:
+		position := -wait - 1
+		w.Header().Set("X-Queue-Position", strconv.Itoa(position))
+		w.Header().Set("Retry-After", strconv.Itoa(1+(position-1)/s.flashRate))
+		fail(429, "WAITING_ROOM")
+		return
+	case wait > 0:
+		w.Header().Set("Retry-After", strconv.Itoa(1+(wait-1)/1000))
 		fail(429, "RATE_LIMITED")
 		return
 	}

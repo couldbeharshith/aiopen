@@ -262,6 +262,8 @@ services:
     environment:
       <<: [*inventory-env, *limits]
       QUEUE_BUDGET_MS: ${RESERVE_QUEUE_BUDGET_MS:-1500}
+      ADMISSION_RATE: ${ADMISSION_RATE:-50}
+      ADMISSION_PASS_TTL_S: ${ADMISSION_PASS_TTL_S:-120}
       RESERVE_MAX_QTY: ${RESERVE_MAX_QTY:-10}
       DATABASE_URL: postgresql://inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory
       PAYMENT_WINDOW_S: ${PAYMENT_WINDOW_S:-600}

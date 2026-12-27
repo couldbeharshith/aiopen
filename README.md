@@ -4,7 +4,7 @@ A flash sale across 500 Bengaluru stores with 50,000 units of 20 products. Try a
 
 **384,000 purchases in a two-minute public k6 test, 3,070 fully confirmed orders/s including drain, zero oversell.** The [production audit](ARCHITECTURE.md#production-purchase-results) matches every paid order to its reservation, captured amount, payment receipt, projected sale and notification recipient. [Raw measurements](loadtest/results/oci-paid.json) include failed trials.
 
-The separate [500-store flash test](ARCHITECTURE.md#500-store-festival) exercises all 10,000 store-product pairs, catalog reads and queue admission. Its results include catalog freshness and rejected attempts.
+The separate [500-store flash test](ARCHITECTURE.md#500-store-festival) exercises all 10,000 store-product pairs, catalog reads and queue admission. All 50,000 purchases confirmed at 1,170/s including drain, with 3,950 public HTTP requests/s, zero rejected purchases and zero oversell. All 130,000 catalog updates landed within 500 ms.
 
 ## How it works
 
@@ -65,6 +65,7 @@ Go and Python services, PostgreSQL outboxes, Redpanda consumers, Redis admission
 
 | Stage | AI assistance | Verification |
 | --- | --- | --- |
+| Festival recovery and admission | Codex and subagents profiled projector lag. Codex moved the flash queue into the Go reservation path. | [500-store comparison](ARCHITECTURE.md#500-store-festival), consumer crash and replay, cross-service FIFO tests. |
 | Production verification | Codex measured disk stalls, adjusted writeback and vacuum pacing, strengthened the payment audit and updated incident analysis. | [Public k6, commit timestamps and stock checks](loadtest/results/oci-paid.json), Docker tests and live telemetry. |
 | Full purchase | Codex and subagents helped implement shared transactions, grouped events, migration checks and callback retries. | [Rehearsal data](loadtest/results/oci-rehearsal.json), SQL rollback checks and signed success, decline and refund tests. |
 | Reservation contention | Codex profiled hot-row waits and moved ordinary reservations to a shared Go queue. | [Thirteen OCI trials](loadtest/results/oci-reservations.json), concurrent keyed retries, mixed quantities and waiting-room tests. |

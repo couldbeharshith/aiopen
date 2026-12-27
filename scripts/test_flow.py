@@ -79,9 +79,10 @@ async def test_reservation_batch_replays_and_limits(client):
 
 
 @local_only
-async def test_single_sku_contention(client):
+@pytest.mark.parametrize("host", ["inventory-api", "inventory-attach"])
+async def test_single_sku_contention(client, host):
     sku, users = await seed(client, stock=17, users=80)
-    results = await burst(sku, users)
+    results = await burst(sku, users, host)
     assert sum(r.status_code == 409 for r in results) == 63
     grants = [r.json()["reservation_id"] for r in results if r.status_code == 201]
     assert len(set(grants)) == 17
@@ -294,9 +295,9 @@ async def burst(sku, users, host="inventory-api"):
 @local_only
 @pytest.mark.parametrize("host", ["inventory-api", "inventory-attach"])
 async def test_flash_waiting_room(client, host):
-    sku = {"store_id": "queue", "product_id": uuid4().hex}
+    sku = {"store_id": "queue-ಬೆಂಗಳೂರು", "product_id": uuid4().hex}
     seeded = await client.post(
-        f"{INVENTORY}/eval/setup", json={**sku, "stock": 80, "users": 80, "flash": True}
+        f"{INVENTORY}/eval/setup", json={**sku, "stock": 120, "users": 120, "flash": True}
     )
     users = [
         {"Authorization": "Bearer " + u["token"]} for u in seeded.raise_for_status().json()["users"]
@@ -307,14 +308,25 @@ async def test_flash_waiting_room(client, host):
         for r, user in zip(results, users, strict=True)
         if r.status_code == 429
     ]
-    assert waiting
+    waiting.sort(key=lambda item: item[0])
+    assert [position for position, _ in waiting] == list(range(1, 71))
     assert all(
-        r.status_code == 201 or (r.status_code == 429 and r.headers["Retry-After"]) for r in results
+        r.status_code == 201
+        or (
+            r.status_code == 429
+            and int(r.headers["Retry-After"]) == 1 + (int(r.headers["X-Queue-Position"]) - 1) // 50
+        )
+        for r in results
     )
+    # Switch implementations. A retry must retain its original rank across the boundary.
+    other = "inventory-attach" if host == "inventory-api" else "inventory-api"
     await asyncio.sleep(1.1)
-    assert (await reserve(client, sku, sorted(waiting)[0][1])).status_code == 201
+    tail, head = await burst(sku, [waiting[-1][1], waiting[0][1]], other)
+    assert tail.status_code == 429
+    assert int(tail.headers["X-Queue-Position"]) in (69, 70)
+    assert head.status_code == 201
     counts = await stats(client, sku)
-    assert counts["held"] == 81 - len(waiting)
+    assert counts["held"] == 51
     assert counts["oversell_count"] == 0
 
 
