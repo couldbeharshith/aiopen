@@ -77,6 +77,11 @@
 			}
 			lb_policy round_robin
 		}
+		@sharedDashboard {
+			path /grafana /grafana/
+			expression `"{$GRAFANA_PUBLIC_ID:off}" != "off"`
+		}
+		redir @sharedDashboard /grafana/public-dashboards/{$GRAFANA_PUBLIC_ID:off} 302
 		reverse_proxy /grafana/* grafana:3000
 		handle_path /docs/* {
 			root * /srv/docs

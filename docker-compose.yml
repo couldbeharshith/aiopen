@@ -447,6 +447,7 @@ services:
     ports: ["127.0.0.1:8088:80"]
     environment:
       SITE_ADDRESS: ":80"
+      GRAFANA_PUBLIC_ID: ${GRAFANA_PUBLIC_ID:-off}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
       EVAL_ENABLED: ${EVAL_ENABLED:-false}
     volumes:

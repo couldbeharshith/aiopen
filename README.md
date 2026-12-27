@@ -40,7 +40,7 @@ Open [the store](http://localhost:3000). Allow time for the initial projection. 
 
 1. No shopper password is needed. Buy creates a guest with POST /api/auth/demo-login. For API testing send `{"name":"Reviewer"}` and use the returned token as a bearer token. [OpenAPI](docs/inventory.json) and [event schemas](docs/events.json) are committed.
 2. At BLR-001 search for Soan Papdi. Choose Nearby, find the closest branch and confirm the purchase. The selected store still has to grant the reservation. Payment is simulated.
-3. Open Operations for restock suggestions. An operator can enter the local OPS_API_KEY to ask why checkout errors spiked at a given HH:MM in IST. [Grafana](http://localhost:8088/grafana/) uses admin and the configured GRAFANA_ADMIN_PASSWORD.
+3. Open Operations for restock suggestions. An operator can enter the local OPS_API_KEY to ask why checkout errors spiked at a given HH:MM in IST. [Live Grafana charts](https://harshith-aiopen.duckdns.org/grafana/) open without login. The private dashboard with logs requires admin credentials. Local Grafana uses the configured GRAFANA_ADMIN_PASSWORD.
 4. Run `docker compose run --rm --no-deps checks pytest scripts/test_flow.py` for the contention, TTL and checkout checks. See [the runbook](todo.md#runbook-for-the-next-thread) for k6 and [recovery](ARCHITECTURE.md#incident-analysis-and-recovery) for the consumer kill and dead-letter drill.
 
 ## Reproduce the load test

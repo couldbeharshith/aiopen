@@ -98,6 +98,8 @@ For flash SKUs, reserve itself joins a Redis sorted set once per user. The oldes
 
 ## Operations
 
+The gateway redirects /grafana/ to a Grafana externally shared dashboard when GRAFANA_PUBLIC_ID is set. On a new installation copy the default dashboard, retain only the twelve Prometheus charts, disable annotations, enable external sharing with time selection and set the public link’s final segment in the gateway environment. Recreate the gateway after changes. Refresh the copy when panels change. Private logs, administration and the copilot remain authenticated.
+
 Prometheus discovers every replica through Docker DNS at port 9000 and scrapes every five seconds. The Grafana dashboard at /grafana/d/flash-sale shows rate, errors, p95, admission, stock lock batch sizes, order transitions, catalog delay, consumer lag, outbox and logs. Use the Grafana admin credentials configured on first start. Prometheus and Loki are private.
 
 Docker forwards structured service output to Vector over a loopback-only Fluent input. Vector labels by service in Loki. Filter JSON by correlation_id to inspect an individual request. IDs never become metric labels. The logging buffer is bounded and nonblocking so logs can be lost during a prolonged outage. Metrics count every HTTP request even when successful access logs are sampled. Prometheus and Loki retain up to seven days.

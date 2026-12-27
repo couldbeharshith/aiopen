@@ -20,6 +20,8 @@ The catalog batches compatible event types in partition order. [The full festiva
 
 The storefront reads NEXT_PUBLIC_API_BASE_URL at build time for both requests and the sticky API strip. Keep the displayed origin in sync with requests. The five Backend info points link to the measured production runs. Deploy web separately through the linked Vercel project.
 
+Grafana on OCI uses a metrics-only externally shared copy at /grafana/. Keep anonymous datasource access disabled and keep OPS_API_KEY private. For migration preserve grafana-data and GRAFANA_PUBLIC_ID or recreate the share.
+
 ## Working agreement
 
 - The user authorized focused tests and meaningful commits and pushes to origin/main throughout this project. Stage files by name and keep commit messages under 15 words. Update this file and ARCHITECTURE.md together. No submission or new paid resources without explicit approval.
