@@ -71,6 +71,16 @@ async def test_checkout_log_codes_and_model_privacy(monkeypatch):
     assert json.loads(prompt)["data"]["logs"]["sampled_codes"] == sample["sampled_codes"]
     assert "2 sampled errors reported OVERLOADED" in result["answer"]
 
+    complete.return_value.choices = [AsyncMock()]
+    complete.return_value.choices[0].message.content = "There were 751 errors."
+    guarded = await main.analyze(main.Incident(question="Why checkout errors?"))
+    assert guarded["answer"] == result["answer"]
+
+    complete.return_value.choices[0].message.content = "Inspect the admission queue."
+    assisted = await main.analyze(main.Incident(question="Why checkout errors?"))
+    assert assisted["answer"].startswith(result["answer"])
+    assert assisted["answer"].endswith("Inspect the admission queue.")
+
     complete.side_effect = TimeoutError()
     fallback = await main.analyze(main.Incident(question="Why 429?"))
     assert fallback["source"] == "telemetry"

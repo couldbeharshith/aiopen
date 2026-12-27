@@ -20,7 +20,7 @@ The catalog batches compatible event types in partition order. [The full festiva
 
 The storefront reads NEXT_PUBLIC_API_BASE_URL at build time for both requests and the sticky API strip. Keep the displayed origin in sync with requests. The five Backend info points link to the measured production runs. Deploy web separately through the linked Vercel project.
 
-Grafana on OCI uses a metrics-only externally shared copy at /grafana/. Keep anonymous datasource access disabled. The copilot verifies ordinary guest JWTs with jwks.json, allows one analysis at a time and returns only aggregate evidence. Never put Gemini keys in the browser. For migration preserve grafana-data and GRAFANA_PUBLIC_ID or recreate the share.
+Grafana on OCI uses a metrics-only externally shared copy at /grafana/. Keep anonymous datasource access disabled. The copilot verifies ordinary guest JWTs with jwks.json, allows one analysis at a time and returns only aggregate evidence. Keep telemetry counts deterministic. Ignore generated numeric claims. Never put Gemini keys in the browser. For migration preserve grafana-data and GRAFANA_PUBLIC_ID or recreate the share.
 
 ## Working agreement
 

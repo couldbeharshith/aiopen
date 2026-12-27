@@ -14,6 +14,7 @@ Check off verified work as it lands. Keep production evidence separate from loca
 - [x] Exercised all 50,000 units across 10,000 flash SKUs. Verified mixed event batches, consumer death between SQL commit and offset storage, a fresh catalog rebuild and repeated replay of a stale dead letter. [Detailed results](ARCHITECTURE.md#500-store-festival) include a failed run with 14 rejected attempts.
 - [x] Go flash admission passed the cross-service queue tests and all 50,000 festival purchases. The 90 s single-product repeat reached 3,174 fully paid/s including drain, with no drops or oversell.
 - [x] Nearest-store selection reached CONFIRMED on Vercel. The live sales-velocity endpoint returned a replenishment suggestion on the depleted test SKU. Helm lint and render passed. Kubernetes deployment remains untested.
+- [x] Final public verification passed eight flow checks and seven private checks. Grafana charts are public. The incident copilot uses guest sessions, with numeric evidence computed from the telemetry.
 - [x] GitHub is public. The repo was created Dec 22 after unlock with commits dated Dec 22–27. CI scans history. The participant must review the final links and submit by Dec 27 at 23:59 IST. Links lock on submission.
 - [ ] Plan Azure access with the owner, migrate Jan 18–19 before OCI credits expire and keep both URLs online through Jan 31.
 

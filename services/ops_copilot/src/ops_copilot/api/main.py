@@ -210,12 +210,11 @@ async def analyze(body: Incident) -> dict:
                     messages=[
                         {
                             "role": "system",
-                            "content": "Diagnose in 100 words. Compare estimated 2m HTTP "
-                            "counts to prior 2m. Loki sampled, capped at 200. "
-                            "Forwarded traffic appears in two components. Never sum them. "
-                            "Empty may mean missing. Separate 401, 409, 429 "
-                            "and server faults. Cite counts, uncertainty and one next check. "
-                            "Do not invent a spike or infer a root cause without evidence.",
+                            "content": "Give one plausible explanation and a verification step "
+                            "for checkout in under forty words. Use plain prose without digits "
+                            "or quantities. The app supplies counts separately. http_status and "
+                            "previous_http_status are already totals for adjacent two-minute "
+                            "windows. Logs are sampled. Never assume a spike or invent evidence.",
                         },
                         {
                             "role": "user",
@@ -223,8 +222,9 @@ async def analyze(body: Incident) -> dict:
                         },
                     ],
                 )
-                if result.choices and (answer := result.choices[0].message.content):
-                    report.update(source="model", answer=answer)
+                answer = result.choices[0].message.content if result.choices else None
+                if answer and not any(char.isdigit() for char in answer):
+                    report.update(source="model", answer=report["answer"] + "\n\n" + answer)
         except (OpenAIError, TimeoutError):
             pass
         return report
