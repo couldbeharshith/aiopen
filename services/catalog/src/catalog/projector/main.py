@@ -53,27 +53,34 @@ def stock_args(envelope):
 async def project(db: Database, envelope, rest=()):
     data = envelope.data
     async with db.acquire() as conn:
-        if isinstance(data, StoreUpserted):
-            await conn.execute(
-                """INSERT INTO locations VALUES ($1,$2,$3,$4)
-              ON CONFLICT(store_id) DO UPDATE SET lat=excluded.lat,lon=excluded.lon,
-              version=excluded.version WHERE locations.version<excluded.version""",
-                data.store_id,
-                data.lat,
-                data.lon,
-                envelope.aggregate_version,
-            )
-        elif isinstance(data, ProductUpserted):
-            await conn.execute(
-                """INSERT INTO products VALUES ($1,$2,$3,$4)
-                   ON CONFLICT(product_id) DO UPDATE SET name=excluded.name,
-                     price_paise=excluded.price_paise,version=excluded.version
-                   WHERE products.version<excluded.version""",
-                data.product_id,
-                data.name,
-                data.price_paise,
-                envelope.aggregate_version,
-            )
+        if isinstance(data, (StoreUpserted, ProductUpserted)):
+            # Each key belongs to one metadata type. Preserve order within both lists.
+            stores = []
+            products = []
+            for item in (envelope, *rest):
+                value, version = item.data, item.aggregate_version
+                if isinstance(value, StoreUpserted):
+                    stores.append((value.store_id, value.lat, value.lon, version))
+                elif isinstance(value, ProductUpserted):
+                    products.append((value.product_id, value.name, value.price_paise, version))
+                else:
+                    raise ValueError("Unexpected catalog event")
+            async with conn.transaction():
+                if stores:
+                    await conn.executemany(
+                        """INSERT INTO locations VALUES ($1,$2,$3,$4)
+                           ON CONFLICT(store_id) DO UPDATE SET lat=excluded.lat,lon=excluded.lon,
+                             version=excluded.version WHERE locations.version<excluded.version""",
+                        stores,
+                    )
+                if products:
+                    await conn.executemany(
+                        """INSERT INTO products VALUES ($1,$2,$3,$4)
+                           ON CONFLICT(product_id) DO UPDATE SET name=excluded.name,
+                             price_paise=excluded.price_paise,version=excluded.version
+                           WHERE products.version<excluded.version""",
+                        products,
+                    )
         elif isinstance(data, InventoryEventData):
             rows = [row for item in (envelope, *rest) for row in stock_args(item)]
             # Within the atomic batch, intermediate stock versions are not visible.
@@ -148,10 +155,6 @@ async def main():
 
     async def batch(group: list[ConsumedEvent]):
         first = group[0].envelope
-        if not isinstance(first.data, InventoryEventData):
-            for event in group:
-                await handle(event)
-            return
         await project(db, first, (event.envelope for event in group[1:]))
         now = datetime.now(UTC)
         for event in group:
@@ -161,7 +164,7 @@ async def main():
         async with subscribe(
             settings.kafka_bootstrap_servers,
             "catalog-projector",
-            Subscription(TYPES, handle, batch=batch),
+            Subscription(TYPES, handle, batch=batch, mixed_batch=True),
         ) as task:
             waiter = asyncio.create_task(stop.wait())
             await asyncio.wait([waiter, task], return_when=asyncio.FIRST_COMPLETED)

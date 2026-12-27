@@ -28,6 +28,7 @@ const saleStart = new Trend("sale_start_epoch_ms");
 const connections = new Counter("preconnected");
 const attempted = new Counter("attempted");
 const accepted = new Counter("accepted");
+const listingCalls = new Counter("listing_calls");
 const reserveCalls = new Counter("reserve_calls");
 const checkoutCalls = new Counter("checkout_calls");
 const shed = new Counter("shed");
@@ -175,20 +176,21 @@ export default function(data) {
   let response;
   if (festival) {
     const listing = http.get(base + "/api/stores/" + item.store_id + "/products", params("catalog"));
+    listingCalls.add(1);
     reads.add(listing.timings.duration);
     if (listing.status !== 200) errors.add(true);
   }
   if (!reservation) {
     response = http.post(base + "/api/cart/reserve", JSON.stringify({ ...item, qty: 1 }),
                          params("reserve", token));
-    if (mode === "smoke") reserveCalls.add(1);
+    reserveCalls.add(1);
     reserveLatency.add(response.timings.duration);
     if (response.status === 201) reservation = response.json().reservation_id;
   }
   if (reservation && mode !== "hammer") {
     response = http.post(checkout + "/api/checkout", JSON.stringify({ reservation_id: reservation }),
                          params("checkout", token, reservation));
-    if (mode === "smoke") checkoutCalls.add(1);
+    checkoutCalls.add(1);
     checkoutLatency.add(response.timings.duration);
   }
   attemptLatency.add(Date.now() - iterationStart);
@@ -246,11 +248,9 @@ export function handleSummary(data) {
     attempted: count("attempted"),
     dropped: count("dropped_iterations"), accepted: count("accepted"),
     attempted_rps: count("attempted") / seconds, accepted_rps: count("accepted") / seconds,
-    ...(mode === "smoke" ? {
-      reserve_calls: count("reserve_calls"),
-      checkout_calls: count("checkout_calls"),
-      active_http_rps: (count("reserve_calls") + count("checkout_calls")) / seconds,
-    } : {}),
+    listing_calls: count("listing_calls"), reserve_calls: count("reserve_calls"),
+    checkout_calls: count("checkout_calls"),
+    active_http_rps: (count("listing_calls") + count("reserve_calls") + count("checkout_calls")) / seconds,
     attempt_p95_ms: metric("attempt_ms")["p(95)"],
     reserve_p95_ms: metric("reserve_ms")["p(95)"], checkout_p95_ms: metric("checkout_ms")["p(95)"],
     operation_p95_ms: metric("operation_ms")["p(95)"], catalog_p95_ms: metric("listing_ms")["p(95)"],

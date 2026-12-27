@@ -17,6 +17,7 @@ from common.events import (
     EventData,
     OrderConfirmed,
     OrderCreated,
+    OrderFailed,
     ReleaseReservation,
     make_envelope,
 )
@@ -57,6 +58,8 @@ class PlannedMessage:
     outcome: FinalOutcome
     failures: tuple[Failure, ...]
     yields: int
+    failed_order: bool = False
+    header_type: str | None = None
 
     @property
     def key(self) -> PartitionKey:
@@ -93,6 +96,8 @@ class PlannedMessage:
                 order_id=order_id,
             )
         order_type = OrderConfirmed if self.outcome == "skipped" else OrderCreated
+        if self.failed_order:
+            order_type = OrderFailed
         return order_type(
             order_id=order_id,
             user_id=uuid.UUID(int=2),
@@ -101,13 +106,16 @@ class PlannedMessage:
             product_id=product_id,
             qty=1,
             amount_paise=100,
-            status="CONFIRMED",
+            status="FAILED" if self.failed_order else "CONFIRMED",
         )
 
     def to_message(self) -> Message:
         envelope = make_envelope(self.payload(), source="property-13", aggregate_version=0)
+        metadata = envelope.kafka_headers()
+        if self.header_type:
+            metadata["event_type"] = self.header_type
         headers: list[tuple[str, str | bytes | None]] = [
-            (name, value.encode()) for name, value in envelope.kafka_headers().items()
+            (name, value.encode()) for name, value in metadata.items()
         ]
         return Message(
             topic=self.topic,
@@ -314,7 +322,9 @@ class FakeDeadLetters:
         return delivered
 
 
-async def run_scenario(scenario: Scenario, *, batch_failure: bool | None = None) -> Recorder:
+async def run_scenario(
+    scenario: Scenario, *, batch_failure: bool | None = None, mixed_batch: bool = False
+) -> Recorder:
     recorder = Recorder(scenario)
 
     async def batch(group: list[ConsumedEvent]) -> None:
@@ -325,10 +335,13 @@ async def run_scenario(scenario: Scenario, *, batch_failure: bool | None = None)
             recorder.finish((event.topic, event.partition), event.offset)
 
     grouped = batch if batch_failure is not None else None
+    types = SUBSCRIBED_TYPES | {OrderFailed.event_type}
     runner = ConsumerRunner(
         FakeConsumer(recorder),
         name="property-13",
-        subscriptions=[Subscription(SUBSCRIBED_TYPES, recorder.handle, batch=grouped)],
+        subscriptions=[
+            Subscription(types, recorder.handle, batch=grouped, mixed_batch=mixed_batch)
+        ],
         dead_letters=FakeDeadLetters(recorder),
         batch_size=scenario.batch_size,
         poll_timeout_s=POLL_TIMEOUT_S,
@@ -352,6 +365,44 @@ async def run_scenario(scenario: Scenario, *, batch_failure: bool | None = None)
         await task
     assert recorder.all_stored.is_set(), "the runner did not store every partition's offsets"
     return recorder
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+async def test_interleaved_types_keep_partition_order(mixed: bool, fail: bool) -> None:
+    topic = CHECKOUT_ORDERS_TOPIC
+    messages = [
+        PlannedMessage(topic, 0, 0, "processed", (), 0),
+        PlannedMessage(topic, 0, 1, "skipped", (), 0),
+        PlannedMessage(topic, 0, 2, "processed", (), 0, failed_order=True),
+        PlannedMessage(topic, 0, 3, "processed", (), 0),
+    ]
+    result = await run_scenario(Scenario(messages, 4, 4), batch_failure=fail, mixed_batch=mixed)
+    key = (topic, 0)
+    assert not result.violations
+    attempted = [[0, 2, 3], [2, 3]] if fail else [[0, 2, 3]]
+    assert result.batches == (attempted if mixed else [])
+    assert result.calls[key] == ([] if mixed and not fail else [0, 2, 3])
+    assert result.finished[key] == [0, 2, 3]
+    assert result.stored[key][-1] == 4
+
+
+@pytest.mark.unit
+async def test_mixed_batch_mismatched_header_is_dead_lettered() -> None:
+    topic = CHECKOUT_ORDERS_TOPIC
+    messages = [
+        PlannedMessage(topic, 0, 0, "processed", (), 0),
+        PlannedMessage(topic, 0, 1, "processed", (), 0, header_type=OrderFailed.event_type),
+        PlannedMessage(topic, 0, 2, "processed", (), 0, failed_order=True),
+    ]
+    result = await run_scenario(Scenario(messages, 3, 3), batch_failure=False, mixed_batch=True)
+    key = (topic, 0)
+    assert not result.violations
+    assert not result.batches
+    assert result.calls[key] == [0, 2]
+    assert result.finished[key] == [0, 1, 2]
+    assert result.stored[key][-1] == 3
 
 
 @pytest.mark.unit

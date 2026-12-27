@@ -4,6 +4,8 @@ A flash sale across 500 Bengaluru stores with 50,000 units of 20 products. Try a
 
 **384,000 purchases in a two-minute public k6 test, 3,070 fully confirmed orders/s including drain, zero oversell.** The [production audit](ARCHITECTURE.md#production-purchase-results) matches every paid order to its reservation, captured amount, payment receipt, projected sale and notification recipient. [Raw measurements](loadtest/results/oci-paid.json) include failed trials.
 
+The separate [500-store flash test](ARCHITECTURE.md#500-store-festival) exercises all 10,000 store-product pairs, catalog reads and queue admission. Its results include catalog freshness and rejected attempts.
+
 ## How it works
 
 - **Inventory** batches simultaneous requests by store and product. A conditional PostgreSQL update allocates the group. If only part fits, the ordered allocator handles quantities and retries one at a time under the same row lock.

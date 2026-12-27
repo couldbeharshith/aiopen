@@ -156,6 +156,8 @@ Fresh volumes initialize the schema automatically. For an existing installation,
 
 ## Read side
 
+The projector accepts up to 96 records in partition order for one subscription. A mix of holds and payments now shares one SQL statement. It keeps the latest stock version per SKU and inserts **all** sales, even from older snapshots. Explicit flash changes use ordered writes. Failed batches fall back to ordered single events. Offsets advance after the transaction succeeds or a dead letter is stored.
+
 The catalog projector applies versioned inventory snapshots and product metadata to its own database. Each API caches up to 2,048 serialized listings. PostgreSQL NOTIFY invalidates entries after commit. Generation guards prevent stale refills, striped locks collapse concurrent misses and the one-second TTL bounds missed notifications. The cache avoids a Redis hop. Browsing made no inventory requests and returned HTTP 200 with all three inventory APIs paused.
 
 Run `docker compose exec catalog-projector python -m catalog.replay` to apply retained events to the read database up to initial partition high watermarks. It leaves live group offsets alone. Repair requires retained snapshots for each SKU. A fresh temporary PostgreSQL database rebuilt 23 stock rows from 6,606 events with the same ordered checksum. The notifier uses the order ID for grouped confirmations and the event ID for individual events. The sales projection deduplicates by reservation ID.
@@ -202,14 +204,32 @@ Dec 27, OCI Mumbai. [Machine-readable runs](loadtest/results/oci-paid.json) incl
 | 3,400/s, 512 clients after idle | 204,000 | 3,177 | 2,987 | 2,903 | 209 ms | 13,158 | 0 | Fail |
 | 3,200/s, 512 clients, 120 s | 384,000 | 3,199 | 3,110 | 3,070 | 62 ms | 0 | 0 | Pass |
 | 3,350/s, 512 clients, 90 s | 301,500 | 3,349 | 3,221 | 3,172 | 64 ms | 0 | 0 | Pass |
+| 3,600/s, 512 clients, 90 s | 324,000 | 3,557 | 2,507 | 2,806 | 148 ms | 3,629 | 0 | Fail |
 
 At **3,350 scheduled purchases/s for 90 s** all 301,500 orders settled at 3,171.75/s including the final 5.03 s of callbacks. All 30 complete, UTC-second-aligned 60-second windows within traffic ranged from 3,212 to 3,353 confirmations/s. The separate two-minute run placed 384,000 purchases, including 373,301 confirmations during traffic. Its 60 complete moving minutes ranged from 2,991 to 3,201/s. Both passed k6 strict mode with zero unexpected errors and oversell.
+
+Offering 3,600/s during maintenance overran this setup. k6 reported 3,629 dropped starts and the last payment took 24.10 s after traffic ended. All 320,372 issued purchases reconciled. The full rate fell to 2,806/s.
 
 For these paced runs, use `-e VUS=512 -e PRECONNECT=1`. Use `-e RATE=3350 -e N=301500` for 90 seconds or `-e RATE=3200 -e N=384000` for two minutes. The nine-second connection stage makes one ordinary catalog GET per client, with zero reservations. It precedes the scheduled clock. For the closed-loop run below, k6 starts cold and each of 144 clients waits for a response before buying again.
 
 **Independent checks.** The audit refuses missing timestamps, a wrong confirmation count, remaining holds, missing amounts, captures without delivery or a missing payment inbox claim. The expanded pass also matches projected quantities, stock versions and intended recipients. The first four historical production trials used the original payment amount and recipient checks. A new single-pass timestamp query reproduced the complete 216,000-order report byte for byte.
 
 **Last unit and expiry.** For `bench-1798377889913`, 64 clients sent 5,000 reserve attempts against 500 units in 0.886 s. Exactly 500 received a hold, 4,500 received 409, and none were shed. Reserve p95 was 17.46 ms. After expiry the public stats endpoint returned 500 available, zero held, zero confirmed and zero oversell.
+
+### 500-store festival
+
+The flash test seeds 500 stores × 20 products × five units. Each of 96 clients reads a store listing, reserves one unit and checks out over HTTPS. No purchase is pre-reserved. This exercises the per-SKU waiting room and 10,000 stock rows. It has a different bottleneck from the single-row batching test above.
+
+| Projector and reservation path | HTTP/s | Confirmed/s full | Confirmed | 429 | Catalog events within 2 s | Strict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Same-type batches, Python flash | 2,303 | 713 | 50,000 | 0 | 33,683 / 130,000 | Pass |
+| Mixed batches, Python flash | 2,039 | 637 | 49,986 | 14 | 129,926 / 129,972 | Fail |
+
+The histogram measures time from event creation through the projection commit. Counts include setup and are global to this deployment, sampled from 40 s before purchases to 60 s after the last confirmation. Both runs balanced inventory, payments, sales and recipients with zero oversell. The second shed 14 reservations and therefore failed strict mode.
+
+Reproduce with `-e MODE=festival -e STRICT=1 -e STORES=500 -e PRODUCTS=20 -e N=50000 -e VUS=96` instead of the smoke parameters below. Run both SQL checks for the resulting run ID.
+
+**Crash and dead-letter drill.** On an isolated Docker network, SIGKILL interrupted the projector after its SQL commit and before its offset acknowledgement. The group resumed at offset 3 and reached 5. Replaying a stale dead letter twice advanced it to 7. The recovered catalog, a clean replay of all seven events and the mixed-batch consumer agreed on version 7, zero available, four unique paid reservations and seven sold units. All three sorted reservation ID checksums matched.
 
 ### Reproduce the purchase measurement
 

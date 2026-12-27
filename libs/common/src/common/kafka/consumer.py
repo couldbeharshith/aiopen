@@ -140,12 +140,14 @@ class Subscription:
 
     `required_headers` narrows the pre-filter further (for example `{"has_order": "1"}`).
     Messages that do not match are skipped and their offsets stored without JSON parsing.
+    `mixed_batch` lets this handler batch different types in partition order.
     """
 
     event_types: frozenset[str]
     handler: EventHandler
     required_headers: Mapping[str, str] = field(default_factory=dict[str, str])
     batch: Callable[[list[ConsumedEvent]], Awaitable[None]] | None = None
+    mixed_batch: bool = False
 
     def __post_init__(self) -> None:
         if not self.event_types:
@@ -553,18 +555,21 @@ class ConsumerRunner:
         skipped = 0
         started = time.perf_counter()
         try:
-            model = spec_for_type(kind).envelope_model
             for item in islice(worker.queue, 96):
                 headers = message_headers(item)
                 # Unsubscribed records need no side effect. Count them only after commit.
                 item_kind = headers.get("event_type", "")
-                if item_kind not in self._routes:
+                item_route = self._routes.get(item_kind)
+                if item_route is None:
                     skipped += 1
                     continue
-                if item_kind != kind or not route.matches(headers):
+                if item_route is not route or (item_kind != kind and not route.mixed_batch):
                     break
+                if not route.matches(headers):
+                    break
+                model = spec_for_type(item_kind).envelope_model
                 body = model.model_validate_json(item.value() or b"")
-                if body.type != kind:
+                if body.type != item_kind:
                     break
                 group.append(
                     ConsumedEvent(
@@ -594,7 +599,7 @@ class ConsumerRunner:
         with bound_request_context(*_request_context(headers)):
             try:
                 envelope = decode_envelope(message.value() or b"")
-                if envelope.type not in subscription.event_types:
+                if envelope.type != headers["event_type"]:
                     raise InvalidEventError(
                         f"envelope type {envelope.type!r} does not match the event_type header"
                     )
