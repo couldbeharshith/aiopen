@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -21,6 +22,18 @@ func TestOrderIDCutover(t *testing.T) {
 	id := uuid.MustParse("01a2b400-c8c0-7abc-9abc-000000000012")
 	if orderIDFor(id).String() != "01a2b400-c8c0-8abc-9abc-000000000012" {
 		t.Fatal("ordered mapping changed")
+	}
+}
+
+func TestProblemBytesUnchanged(t *testing.T) {
+	for _, status := range []int{401, 409, 422, 429, 503} {
+		cid := "cid-<&>\"é"
+		var old, now bytes.Buffer
+		json.NewEncoder(&old).Encode(map[string]any{"status": status, "code": "SOLD_OUT", "title": http.StatusText(status), "correlation_id": cid})
+		json.NewEncoder(&now).Encode(problem{"SOLD_OUT", cid, status, http.StatusText(status)})
+		if old.String() != now.String() {
+			t.Fatalf("%s != %s", now.String(), old.String())
+		}
 	}
 }
 

@@ -51,6 +51,11 @@ class Listings:
             self.generation = [v + 1 for v in self.generation]
 
     async def read(self, store: str):
+        # Hits need no lock. Invalidation removes the entry before any later read.
+        cached = self.cache.get(store)
+        if cached and cached[0] > time.monotonic():
+            requests.labels("memory").inc()
+            return cached[1], cached[2]
         slot = hash(store) % 128
         async with self.locks[slot]:
             cached = self.cache.get(store)

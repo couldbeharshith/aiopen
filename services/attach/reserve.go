@@ -133,7 +133,7 @@ func (s *reserveHandler) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(status)
-		json.NewEncoder(w).Encode(map[string]any{"status": status, "code": code, "title": http.StatusText(status), "correlation_id": cid})
+		json.NewEncoder(w).Encode(problem{code, cid, status, http.StatusText(status)})
 	}
 	select {
 	case s.slots <- struct{}{}:
@@ -183,7 +183,7 @@ func (s *reserveHandler) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		job.key = &k
 	}
-	flash := fmt.Sprintf("flash:%d:%s:%s", utf8.RuneCountInString(in.Store), in.Store, in.Product)
+	flash := "flash:" + strconv.Itoa(utf8.RuneCountInString(in.Store)) + ":" + in.Store + ":" + in.Product
 	buyer := user.String()
 	keys := []string{"ip:/api/cart/reserve:" + r.Header.Get("X-Real-IP"), "user:/api/cart/reserve:" + buyer, flash}
 	var args [7]any

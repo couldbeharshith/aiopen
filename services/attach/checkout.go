@@ -41,6 +41,13 @@ type order struct {
 	Status      string    `json:"status"`
 	Amount      int64     `json:"amount_paise"`
 }
+// Fields follow the sorted key order of the former map so response bytes are unchanged.
+type problem struct {
+	Code          string `json:"code"`
+	CorrelationID string `json:"correlation_id"`
+	Status        int    `json:"status"`
+	Title         string `json:"title"`
+}
 type claims struct {
 	jwt.RegisteredClaims
 	Name string `json:"name"`
@@ -121,7 +128,7 @@ func (c *checkout) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(status)
-		json.NewEncoder(w).Encode(map[string]any{"status": status, "code": code, "title": http.StatusText(status), "correlation_id": cid})
+		json.NewEncoder(w).Encode(problem{code, cid, status, http.StatusText(status)})
 	}
 	select {
 	case c.slots <- struct{}{}:
